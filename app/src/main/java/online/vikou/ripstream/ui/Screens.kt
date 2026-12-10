@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import online.vikou.ripstream.BuildConfig
 import online.vikou.ripstream.Job
+import online.vikou.ripstream.Source
 import online.vikou.ripstream.ThemeMode
 
 @Composable
@@ -141,7 +143,7 @@ fun ConnectScreen(state: AppState) {
                     Divider()
                     Field("Password", pw, { pw = it }, secret = true)
                     Divider()
-                    Field("Deezer ARL", arl, { arl = it }, secret = true)
+                    Field("Deezer ARL (optional)", arl, { arl = it }, secret = true)
                     if (advanced) {
                         Divider()
                         Field("Navidrome address as the server sees it (empty = server default)", navidrome, { navidrome = it }, mono = true)
@@ -149,7 +151,7 @@ fun ConnectScreen(state: AppState) {
                 }
             }
             T(
-                "The ARL is the \"arl\" cookie on deezer.com. It is encrypted on this phone and only sent to your server.",
+                "The ARL is the \"arl\" cookie on deezer.com, needed to download from Deezer. Without it you can still use YouTube, SoundCloud, Qobuz or Tidal (Settings → Sources). Encrypted on this phone, only sent to your server.",
                 Type.small, P.muted, Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
             )
             T(
@@ -167,7 +169,7 @@ fun ConnectScreen(state: AppState) {
             Spacer(Modifier.weight(1f).heightIn(min = 24.dp))
             PillButton(
                 if (busy) "Connecting…" else "Connect",
-                enabled = !busy && user.isNotBlank() && pw.isNotBlank() && arl.isNotBlank(),
+                enabled = !busy && user.isNotBlank() && pw.isNotBlank(),
                 onClick = {
                     busy = true; err = null
                     scope.launch { err = state.connect(user, pw, arl, server, navidrome); busy = false }
@@ -220,6 +222,11 @@ fun HomeScreen(state: AppState) {
                 )
             }
             IconButton(Icon.Paste, "Paste", { clipboard.getText()?.text?.let { input = it } }, background = P.bg)
+        }
+        Spacer(Modifier.height(14.dp))
+        SourcePicker(state, state.ripSource) { id ->
+            if (state.available(id)) state.ripSource = id
+            else { state.sourceMessage = "Connect ${Source.name(id)} first"; state.tab = Tab.Settings }
         }
         if (input.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
@@ -449,6 +456,8 @@ fun SettingsScreen(state: AppState) {
             }
         }
 
+        SourcesSection(state)
+
         SectionLabel("Server")
         Card(padding = 0.dp) {
             Column {
@@ -497,5 +506,112 @@ private fun Chip(label: String, selected: Boolean, color: Color, inner: Boolean 
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(if (inner) 22.dp else if (selected) 34.dp else 44.dp).clip(CircleShape).background(color))
+    }
+}
+
+
+/** Row of download sources. Unavailable ones (account not connected) are dimmed. */
+@Composable
+fun SourcePicker(state: AppState, selected: String, onPick: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        T("From", Type.small, P.muted, Modifier.padding(end = 2.dp))
+        Source.ALL.forEach { id ->
+            val on = id == selected
+            val ok = state.available(id)
+            Row(
+                Modifier.height(36.dp).clip(CircleShape)
+                    .background(if (on) P.fg else P.surface)
+                    .border(1.dp, if (on) P.fg else P.line, CircleShape)
+                    .clickable(role = Role.Button) { onPick(id) }
+                    .padding(horizontal = 14.dp)
+                    .semantics { contentDescription = "Download from ${Source.name(id)}" + if (ok) "" else ", not connected" },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (on) { Dot(P.accent, 6.dp); Spacer(Modifier.width(8.dp)) }
+                T(Source.name(id) + if (ok) "" else " +", Type.small.copy(fontSize = 13.sp),
+                    when { on -> P.bg; ok -> P.fg; else -> P.muted })
+            }
+        }
+    }
+    val info = state.sources.firstOrNull { it.id == selected }
+    if (info != null) T(info.quality, Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
+}
+
+@Composable
+fun SourcesSection(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { state.refreshSources() }
+    fun connected(id: String) = state.sources.firstOrNull { it.id == id }?.available == true
+
+    SectionLabel("Download from")
+    SourcePicker(state, s.source) { id ->
+        if (state.available(id)) state.setDefaultSource(id)
+        else state.sourceMessage = "Connect ${Source.name(id)} below first"
+    }
+    T("Used for shares and as the default on Home. Everything is matched by title and artist, whatever app the link comes from.",
+        Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp, bottom = 10.dp))
+
+    Card(padding = 0.dp) {
+        Column {
+            SourceRow("Deezer", if (connected("deezer")) "Connected with your ARL" else "No ARL: sign out and add one to use Deezer",
+                connected("deezer"))
+            Divider()
+            // Qobuz: email + password, checked by the server
+            var email by remember(s.qobuzEmail) { mutableStateOf(s.qobuzEmail) }
+            var pw by remember { mutableStateOf("") }
+            if (connected("qobuz")) {
+                SourceRow("Qobuz", "Connected as ${s.qobuzEmail}", true, "Disconnect") { scope.launch { state.disconnectQobuz() } }
+            } else {
+                Column(Modifier.padding(16.dp)) {
+                    T("Qobuz", Type.body)
+                    T("Hi-res FLAC. Needs a paid Studio or Sublime plan.", Type.small.copy(fontSize = 12.sp), P.muted)
+                    Spacer(Modifier.height(10.dp))
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, P.line, RoundedCornerShape(16.dp))) {
+                        Field("Qobuz email", email, { email = it })
+                        Divider()
+                        Field("Qobuz password", pw, { pw = it }, secret = true)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    PillButton(if (state.sourceBusy == "qobuz") "Checking…" else "Connect Qobuz",
+                        { scope.launch { state.connectQobuz(email, pw); pw = "" } },
+                        enabled = email.isNotBlank() && pw.isNotBlank() && state.sourceBusy == null, height = 46.dp)
+                }
+            }
+            Divider()
+            if (connected("tidal")) {
+                SourceRow("Tidal", "Connected", true, "Disconnect") { scope.launch { state.disconnectTidal() } }
+            } else {
+                Column(Modifier.padding(16.dp)) {
+                    T("Tidal", Type.body)
+                    T("FLAC, up to 24-bit with HiFi Plus. Needs a paid plan; you log in on tidal.com.",
+                        Type.small.copy(fontSize = 12.sp), P.muted)
+                    Spacer(Modifier.height(10.dp))
+                    PillButton(if (state.sourceBusy == "tidal") "Waiting for Tidal…" else "Connect Tidal",
+                        { scope.launch { state.connectTidal() } }, enabled = state.sourceBusy == null, height = 46.dp)
+                }
+            }
+            Divider()
+            SourceRow("YouTube", "Free, no account. Lossy (Opus/AAC ~160 kbps).", true)
+            Divider()
+            SourceRow("SoundCloud", "Free, no account. Lossy 128 kbps; label tracks are often blocked (DRM) or 30 s previews.", true)
+        }
+    }
+    state.sourceMessage?.let { T(it, Type.small, P.accent, Modifier.padding(top = 8.dp)) }
+}
+
+@Composable
+private fun SourceRow(name: String, hint: String, ok: Boolean, action: String? = null, onAction: () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Dot(if (ok) P.fg else P.line, 8.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            T(name, Type.body)
+            T(hint, Type.small.copy(fontSize = 12.sp), P.muted)
+        }
+        if (action != null) T(action, Type.small, P.accent, Modifier.clickable(role = Role.Button, onClick = onAction).padding(8.dp))
     }
 }

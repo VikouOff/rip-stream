@@ -49,7 +49,8 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
 
         try {
             if (jobId == null) {
-                jobId = api.createJob(input, prefs.settings.value.publicPlaylists).id
+                val source = inputData.getString(KEY_SOURCE) ?: prefs.settings.value.source
+                jobId = api.createJob(input, prefs.settings.value.publicPlaylists, source).id
                 JobIds.put(applicationContext, id.toString(), jobId)
             }
             var misses = 0
@@ -164,12 +165,13 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
 
     companion object {
         const val KEY_INPUT = "input"
+        const val KEY_SOURCE = "source"
         const val TAG = "rip"
 
-        fun enqueue(context: Context, input: String) {
+        fun enqueue(context: Context, input: String, source: String = Prefs.get(context).settings.value.source) {
             val wifiOnly = Prefs.get(context).settings.value.wifiOnly
             val req = OneTimeWorkRequestBuilder<RipWorker>()
-                .setInputData(workDataOf(KEY_INPUT to input))
+                .setInputData(workDataOf(KEY_INPUT to input, KEY_SOURCE to source))
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
@@ -180,7 +182,7 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
                 .addTag(TAG)
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("rip:${input.hashCode()}", ExistingWorkPolicy.KEEP, req)
+                .enqueueUniqueWork("rip:$source:${input.hashCode()}", ExistingWorkPolicy.KEEP, req)
         }
     }
 }

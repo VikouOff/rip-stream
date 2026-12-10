@@ -33,36 +33,63 @@ cd rip-stream
 sudo ./scripts/setup.sh
 ```
 
-What it does, in order (you can read [`scripts/setup.sh`](../scripts/setup.sh)):
+![installer demo](media/installer.gif)
+
+The installer is **interactive**. It asks, section by section (press Enter to
+keep the value in `[brackets]`, type `-` to clear one):
+
+| # | Section | Questions |
+|---|---|---|
+| 1 | Install type | `native` (systemd + venv) or `docker` |
+| 2 | Folders & network | install folder (prefix, default `/opt/ripstream`), data folder, listen address (`127.0.0.1` or `0.0.0.0`), port (`5050`; it refuses a port already in use) |
+| 3 | Navidrome | install it for you (Docker, port, data folder), use an existing one (its address), or skip; the music folder |
+| 4 | Downloads | Deezer quality (FLAC / MP3 320 / MP3 128) and match strictness (0–1). Other sources are chosen per user in the app/CLI, see [SOURCES.md](SOURCES.md) |
+| 5 | Spotify API keys | optional, see step 4 below |
+| 6 | Terminal command | its name (`rip-stream`, `rip`, `music`, `install`…, or `none`) and folder |
+| 7 | Reaching it from your phone | none, Tailscale Serve, Cloudflare Tunnel (asks for the tunnel token + hostname) or nginx + Let's Encrypt (asks for the domain); then the address the app will use |
+| 8 | Android app | build the APK now and serve it at `/download/rip-stream.apk` |
+
+Then it shows a **numbered summary**. Type a number to change that setting,
+**Enter** to install, `w` to redo the questions, `s` to save without installing, `q` to quit without changing anything. Answers are saved
+in `/etc/ripstream/setup.conf` (mode 600), so the next run starts from them.
+
+What the install does (read [`scripts/setup.sh`](../scripts/setup.sh)):
 
 1. Installs `python3`, `python3-venv`, `ffmpeg`, `sqlite3`, `curl` with your
-   package manager.
-2. Copies the server to `/opt/ripstream/server`.
-3. Creates a Python virtualenv in `/opt/ripstream/venv` and installs
-   `server/requirements.txt` (streamrip, FastAPI, uvicorn, yt-dlp…).
-4. Asks for your music folder (default `/var/lib/navidrome/music`) and
-   Navidrome data folder (default `/var/lib/navidrome/data`).
-5. Asks for Spotify keys (optional, step 4; press Enter to skip).
-6. Writes `/etc/ripstream/ripstream.env` (settings, mode 600) and
+   package manager (apt, dnf or pacman; nothing on NixOS).
+2. Copies the server to `<prefix>/server` and creates a virtualenv in
+   `<prefix>/venv` with `server/requirements.txt` (streamrip, FastAPI, yt-dlp…).
+3. Writes `/etc/ripstream/ripstream.env` (settings, mode 600) and
    `/etc/ripstream/streamrip.toml` (streamrip config, no secrets).
-7. If no Navidrome is running, installs Docker and starts Navidrome on
-   `127.0.0.1:4533`.
-8. Installs and starts the `ripstream` systemd service on `127.0.0.1:5050`.
-9. Asks for the name of the terminal command (`rip-stream`, `rip`, `install`…)
-   and installs it (see [CLI.md](CLI.md)).
+4. Starts Navidrome in Docker if you asked for it.
+5. Installs and starts the `ripstream` systemd service.
+6. Installs the terminal command (see [CLI.md](CLI.md)).
+7. Sets up Tailscale / Cloudflare / nginx if chosen, builds the APK if chosen.
 
-Useful options:
+**Change settings later**: `sudo ./scripts/setup.sh --settings` opens the
+menu directly; apply and it reinstalls with the new values (files and music are
+kept). `sudo ./scripts/setup.sh --wizard` asks every question again.
+**Remove**: `sudo ./scripts/setup.sh --uninstall` (asks before deleting data;
+your music is never deleted).
+
+No questions (scripts, CI): `-y` takes the saved/default values, and every
+setting has a flag:
 
 | Option | Meaning |
 |---|---|
-| `-y` | No questions, take every default |
-| `--no-navidrome` | You already run Navidrome: give its folders when asked |
-| `--host 0.0.0.0` | Listen on every interface (e.g. to use the server's Tailscale IP directly). Firewall it! |
-| `--port 5050` | Change the port |
+| `-y` | No questions |
+| `--docker` / `--mode native` | Install type |
+| `--prefix DIR` / `--data-dir DIR` | Program and data folders |
+| `--host 0.0.0.0` / `--port 5050` | Listen address and port. With `0.0.0.0`, firewall it! |
 | `--music-root DIR` | Navidrome music folder |
-| `--navidrome-data DIR` | Folder containing `navidrome.db` |
-| `--cli-name NAME` | Name of the terminal command: `rip-stream` (default), `rip`, `music`, `install`… |
-| `--cli-dir DIR` / `--no-cli` | Where to put it (default `/usr/local/bin`) / don't install it |
+| `--navidrome install\|existing\|none` | Navidrome handling (`--no-navidrome` = existing) |
+| `--navidrome-port P` / `--navidrome-url URL` / `--navidrome-data DIR` | Navidrome details |
+| `--quality flac\|mp3-320\|mp3-128` | Deezer quality |
+| `--match-score 0.55` | Match strictness |
+| `--cli-name NAME` / `--cli-dir DIR` / `--no-cli` | Terminal command |
+| `--expose none\|tailscale\|cloudflare\|nginx` / `--domain D` / `--public-url URL` | Exposure |
+| `--build-apk yes\|no` | Build the Android app |
+| `--no-service` | Don't install the systemd unit (NixOS) |
 
 Check it works:
 
@@ -78,7 +105,7 @@ Settings live in `/etc/ripstream/ripstream.env`. After editing it:
 ### B) Docker
 
 ```sh
-sudo ./scripts/setup.sh --docker
+sudo ./scripts/setup.sh --docker      # same questions, answers "docker" in section 1
 ```
 
 Or by hand:
@@ -158,7 +185,8 @@ but very long playlists and artist pages work better with them. They're free:
 ## 5. Get your Deezer ARL
 
 The ARL is the login cookie of your Deezer account. Rip Stream downloads with
-it, so FLAC needs a **paid** Deezer plan.
+it, so FLAC needs a **paid** Deezer plan. Skip this step if you use another
+source (Qobuz, Tidal, YouTube, SoundCloud): see [SOURCES.md](SOURCES.md).
 
 1. On a computer, log in to <https://www.deezer.com>.
 2. Press **F12** to open the developer tools.

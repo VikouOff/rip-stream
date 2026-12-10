@@ -24,6 +24,8 @@ environment. Restart after changes.
 | `SESSION_CONFIG_DIR` | `/tmp/streamrip-sessions` | Per-login streamrip configs (contain the ARL, mode 600, deleted on expiry/restart) |
 | `STATIC_DIR` | `server/static` next to `app.py` | Web UI files |
 | `APK_PATH` | `/opt/streamrip-web/dist/rip-stream.apk` | APK served at `/download/rip-stream.apk` |
+| `DEEZER_QUALITY` | `2` | Deezer quality: 0 = MP3 128, 1 = MP3 320, 2 = FLAC |
+| `MIN_MATCH_SCORE` | `0.55` | How close a search result must be (0–1) to be accepted when matching a track on the source |
 | `RIPSTREAM_HOST` / `RIPSTREAM_PORT` | `127.0.0.1` / `5050` | Used by the systemd unit's `ExecStart` |
 
 `setup.sh` writes all of them with the `/opt/ripstream`, `/etc/ripstream` and
@@ -80,9 +82,14 @@ again automatically).
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `POST /api/login` | `{"username","password","arl","navidrome_url"?}` | `{"token","user"}`. 401 with a message if Navidrome or the ARL is rejected |
+| `POST /api/login` | `{"username","password","arl"?,"navidrome_url"?,"qobuz_email"?,"qobuz_password"?,"tidal"?}` | `{"token","user","sources","warnings"}`. 401 if Navidrome or the ARL is rejected; a bad Qobuz/Tidal login only adds a warning |
 | `POST /api/verify` | `{"token"}` | `{"user"}` or 401 |
-| `POST /api/jobs` | `{"input": "<link or text>", "public": true}` | the job (queued) |
+| `POST /api/jobs` | `{"input": "<link or text>", "public": true, "source": "deezer"}` | the job (queued). 400 if the source isn't connected |
+| `GET /api/sources` | | `[{"id","name","quality","needs","available"}]` for this login |
+| `POST /api/sources/qobuz` | `{"email","password"}` | `{"sources"}`; 400 with the reason if refused. Empty email disconnects |
+| `POST /api/sources/tidal/start` | `{}` | `{"device_code","url","interval"}`: open `url` to log in |
+| `POST /api/sources/tidal/poll` | `{"device_code"}` | `{"status":"pending"}`, `{"status":"ok","tokens"}` or `{"status":"error"}` |
+| `POST /api/sources/tidal/disconnect` | `{}` | `{"sources"}` |
 | `GET /api/jobs?limit=50` | | your jobs, newest first, last 3 log lines each |
 | `GET /api/jobs/{id}` | | one job with its full log (last 150 lines) |
 | `POST /api/jobs/{id}/pause` · `/resume` · `/cancel` | `{}` | the job |

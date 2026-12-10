@@ -19,6 +19,9 @@ rip-stream https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
 rip-stream https://music.apple.com/fr/album/discovery/697194953
 rip-stream https://www.youtube.com/watch?v=FGBhQbmPwH8
 rip-stream "Daft Punk - One More Time"
+rip-stream -s qobuz https://open.spotify.com/album/4m2880jivSbbyEGAKfITCa
+rip-stream --sources            # which sources your login can use
+rip-stream --tidal-login        # link a Tidal account
 ```
 
 It prints the job log live and exits with `0` when done, `1` if the job failed.
@@ -48,7 +51,39 @@ install -m 600 /dev/null ~/.config/streamrip-cli.json   # then edit it
 printf '%s' 'PASTE_ARL_HERE' > /root/.config/deezer-arl && chmod 600 /root/.config/deezer-arl
 ```
 
-Optional key: `"navidrome_url"` (default: the server's `NAVIDROME_URL`).
+Optional keys:
+
+| Key | |
+|---|---|
+| `navidrome_url` | default: the server's `NAVIDROME_URL` |
+| `arl_file` | can be left out if you don't use Deezer |
+| `source` | default source: `deezer`, `qobuz`, `tidal`, `youtube`, `soundcloud` |
+| `qobuz_email` + `qobuz_password_file` | Qobuz account (password in its own file, mode 600) |
+| `tidal` | written by `--tidal-login`, don't edit |
+
+## Sources
+
+`-s` / `--source NAME` picks where the audio is downloaded from for this run;
+`"source"` in the config sets the default (Deezer otherwise). What each needs
+(subscriptions, DRM limits) is in [SOURCES.md](SOURCES.md).
+
+```sh
+rip-stream --sources
+✓ deezer      FLAC 16/44.1 (Premium) · MP3 128 (free)
+· qobuz       FLAC up to 24-bit/192 kHz  (Qobuz Studio/Sublime subscription …)
+· tidal       FLAC 16/44.1, up to 24-bit (HiFi Plus)  (Tidal subscription …)
+✓ youtube     Opus/AAC ~128-160 kbps (lossy)
+✓ soundcloud  MP3/Opus 128 kbps (lossy), Go+ tracks = 30 s preview
+```
+
+- **Qobuz**: add `"qobuz_email"` and `"qobuz_password_file"` to the config,
+  then `rm ~/.cache/streamrip-cli-token` so the next run logs in with them.
+- **Tidal**: `rip-stream --tidal-login` prints a tidal.com link; open it
+  anywhere, log in, and the CLI saves the tokens in the config.
+- **YouTube / SoundCloud**: nothing to set up.
+
+Using a source that isn't connected fails with
+`HTTP 400 Qobuz isn't connected`.
 
 The session token is cached in `~/.cache/streamrip-cli-token` so repeated calls
 don't log in again.

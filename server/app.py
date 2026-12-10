@@ -40,7 +40,10 @@ MUSIC_DIR = os.environ.get("MUSIC_DIR", "/var/lib/navidrome/music/FLAC")
 NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://localhost:4533")
 NAVIDROME_DB = os.environ.get("NAVIDROME_DB", "/var/lib/navidrome/data/navidrome.db")
 APK_PATH = os.environ.get("APK_PATH", "/opt/streamrip-web/dist/rip-stream.apk")
-MIN_MATCH_SCORE = 0.55
+# How close a title/artist must be to accept a Deezer match (0-1).
+MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.55"))
+# Deezer download quality: 2 = FLAC, 1 = MP3 320, 0 = MP3 128 (empty = keep config).
+DEEZER_QUALITY = os.environ.get("DEEZER_QUALITY", "").strip()
 MAX_SEARCH_RESULTS = 5
 SPOTIFY_HEADERS = {
     "User-Agent": (
@@ -145,6 +148,10 @@ def write_session_config(token: str, arl: str) -> str:
     l'utilisateur (la config de base ne contient plus aucune ARL)."""
     template = Path(BASE_CONFIG_PATH).read_text(encoding="utf-8")
     content = re.sub(r'(?m)^arl\s*=.*$', f'arl = "{arl}"', template)
+    if DEEZER_QUALITY in ("0", "1", "2"):
+        # only the `quality` line inside the [deezer] section
+        content = re.sub(r'(?ms)^(\[deezer\][^\[]*?^quality\s*=\s*)\d+',
+                         lambda m: m.group(1) + DEEZER_QUALITY, content)
     os.makedirs(SESSION_CONFIG_DIR, mode=0o700, exist_ok=True)
     path = os.path.join(SESSION_CONFIG_DIR, f"{token}.toml")
     with open(path, "w", encoding="utf-8") as f:
@@ -612,6 +619,9 @@ async def make_playlists_public(ws, expected_name=None, timeout=60):
         return
     import sqlite3 as _sqlite3
     _db = NAVIDROME_DB
+    if not _db or not os.path.isfile(_db):
+        await send_msg(ws, "info", "Navidrome DB not configured: playlist visibility left as is.")
+        return
     loop = asyncio.get_event_loop()
     if expected_name:
         await send_msg(ws, "info", f"Waiting for Navidrome to import '{expected_name}'...")
@@ -839,8 +849,11 @@ def _ytdlp_entry_to_track(e: dict):
     if artist and title.lower().startswith(artist.lower() + " "):
         title = title[len(artist):].strip(" -–:")
     title = title.strip("'\"‘’“” ")
+    url = e.get("webpage_url") or e.get("url") or ""
+    if url and not url.startswith("http") and e.get("id"):
+        url = f"https://www.youtube.com/watch?v={e['id']}"
     return {"name": title, "artists": [artist] if artist else [], "isrc": "",
-            "duration": e.get("duration") or 0}
+            "duration": e.get("duration") or 0, "url": url}
 
 
 def _norm(s: str) -> str:
@@ -1195,7 +1208,21 @@ async def handle_input(ws, session, user_input: str):
         loop = asyncio.get_event_loop()
         url = await loop.run_in_executor(None, resolve_short_link, url)
         url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", url)
-    if url and "spotify.com" in url:
+    src = _job_source(session)
+    if url and ((src == "qobuz" and "qobuz.com" in url) or (src == "tidal" and "tidal.com" in url)):
+        # A link from the chosen source itself: streamrip downloads it directly.
+        if not session_sources(session["config_path"]).get(src):
+            await send_msg(ws, "error", f"{SOURCES[src]['name']} isn't connected (Settings → Sources).")
+            return
+        if src == "tidal":
+            await asyncio.get_event_loop().run_in_executor(None, tidal_refresh_if_needed, session["config_path"])
+        await send_msg(ws, "info", f"Downloading: {url}")
+        code = await run_rip_url(url, lambda t, m: send_msg(ws, t, m), config_path=session["config_path"])
+        await send_msg(ws, "success" if code == 0 else "error",
+                       "DONE. Download complete." if code == 0 else f"Download failed (exit code {code})")
+        if code == 0:
+            await trigger_navidrome_rescan(ws)
+    elif url and "spotify.com" in url:
         await handle_spotify(ws, session, url)
     elif url and "deezer.com" in url:
         await handle_deezer_url(ws, session, url)
@@ -1300,6 +1327,8 @@ def _create_navidrome_playlist(ws, playlist_name, track_names):
 
 async def handle_deezer_url(ws, session, url: str):
     clean = re.sub(r'deezer\.com/[a-z]{2}/', 'deezer.com/', url)
+    if _job_source(session) != "deezer":
+        return await deezer_url_other_source(ws, session, clean)
 
     if "/playlist/" in clean:
         pid = clean.split("/playlist/")[-1].split("?")[0].split("&")[0]
@@ -1447,6 +1476,9 @@ async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -
     if not ans.lower().startswith("y"):
         await send_msg(ws, "info", "Cancelled.")
         return True
+    if _job_source(session) != "deezer":
+        await rip_artist_other_source(ws, session, artist)
+        return True
     t = await _download_artist_bg(artist, session["config_path"],
                                   log=lambda k, m: send_msg(ws, k, m))
     await send_msg(ws, "success" if t["failed"] == 0 else "info",
@@ -1456,6 +1488,8 @@ async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -
 
 
 async def download_tracks_from_spotify(ws, session, tracks, playlist_name=None):
+    if _job_source(session) != "deezer":
+        return await download_tracks_alt(ws, session, tracks, playlist_name)
     await send_msg(ws, "info", f"Matching {len(tracks)} tracks on Deezer...")
     matched_urls = []
     matched_names = []
@@ -1588,6 +1622,387 @@ async def download_tracks_from_spotify(ws, session, tracks, playlist_name=None):
     await trigger_navidrome_rescan(ws)
     if playlist_name:
         await make_playlists_public(ws, expected_name=safe_name)
+
+
+
+# ============================================================
+# Download sources: Deezer (default), Qobuz, Tidal, YouTube, SoundCloud
+# ============================================================
+SOURCES = {
+    "deezer":     {"name": "Deezer",     "quality": "FLAC 16/44.1 (Premium) · MP3 128 (free)",
+                   "needs": "Deezer ARL (every account)"},
+    "qobuz":      {"name": "Qobuz",      "quality": "FLAC up to 24-bit/192 kHz",
+                   "needs": "Qobuz Studio/Sublime subscription (email + password)"},
+    "tidal":      {"name": "Tidal",      "quality": "FLAC 16/44.1, up to 24-bit (HiFi Plus)",
+                   "needs": "Tidal subscription (log in once: app Settings or `rip-stream --tidal-login`)"},
+    "youtube":    {"name": "YouTube",    "quality": "Opus/AAC ~128-160 kbps (lossy)",
+                   "needs": "nothing, free"},
+    "soundcloud": {"name": "SoundCloud", "quality": "MP3/Opus 128 kbps (lossy), Go+ tracks = 30 s preview",
+                   "needs": "nothing, free"},
+}
+AUDIO_EXTS = (".flac", ".mp3", ".m4a", ".opus", ".ogg", ".webm")
+
+
+def _toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    return json.dumps(str(v))
+
+
+def _toml_set(content: str, section: str, key: str, value) -> str:
+    """Set `key` inside `[section]` of a streamrip config (keeps everything else)."""
+    pat = re.compile(rf'(?ms)^(\[{re.escape(section)}\][^\[]*?^{re.escape(key)}\s*=\s*)[^\n]*')
+    return pat.sub(lambda m: m.group(1) + _toml_value(value), content, count=1)
+
+
+def update_session_config(path: str, section: str, values: dict):
+    content = Path(path).read_text(encoding="utf-8")
+    for k, v in values.items():
+        content = _toml_set(content, section, k, v)
+    Path(path).write_text(content, encoding="utf-8")
+
+
+def session_sources(config_path: str) -> dict:
+    """Which sources this login can use."""
+    try:
+        content = Path(config_path).read_text(encoding="utf-8")
+    except OSError:
+        content = ""
+    def val(section, key):
+        m = re.search(rf'(?ms)^\[{section}\][^\[]*?^{key}\s*=\s*"([^"]*)"', content)
+        return m.group(1) if m else ""
+    return {
+        "deezer": bool(val("deezer", "arl")),
+        "qobuz": bool(val("qobuz", "email_or_userid") and val("qobuz", "password_or_token")),
+        "tidal": bool(val("tidal", "access_token")),
+        "youtube": True,
+        "soundcloud": True,
+    }
+
+
+def _job_source(session) -> str:
+    return (session or {}).get("source") or "deezer"
+
+
+async def _sr_client(source: str, config_path: str):
+    """Logged-in streamrip client for Qobuz / Tidal using the session config."""
+    from streamrip.config import Config
+    from streamrip.client import QobuzClient, TidalClient
+    if source == "tidal":
+        tidal_refresh_if_needed(config_path)
+    cfg = Config(config_path)
+    client = QobuzClient(cfg) if source == "qobuz" else TidalClient(cfg)
+    await client.login()
+    if source == "tidal":  # keep a refreshed token for the next jobs
+        c = cfg.session.tidal
+        update_session_config(config_path, "tidal",
+                              {"access_token": c.access_token, "token_expiry": str(c.token_expiry)})
+    return client
+
+
+async def qobuz_check_login(email: str, password_md5: str, config_path: str):
+    """(ok, message). Validates Qobuz credentials (free accounts can't download)."""
+    try:
+        client = await _sr_client("qobuz", config_path)
+        await client.session.close()
+        return True, ""
+    except Exception as e:
+        name = e.__class__.__name__
+        if name == "IneligibleError":
+            return False, "Qobuz: free accounts can't download, a Studio/Sublime subscription is needed"
+        if name in ("AuthenticationError", "MissingCredentialsError"):
+            return False, "Qobuz: wrong email or password"
+        return False, f"Qobuz: login failed ({name})"
+
+
+def _sr_items(source: str, resp) -> list:
+    """Normalise Qobuz/Tidal track search results to the Deezer-like shape score_match expects."""
+    out = []
+    if source == "qobuz":
+        items = [it for page in (resp or []) for it in page.get("tracks", {}).get("items", [])]
+        for t in items:
+            title = t.get("title", "") + (f" ({t['version']})" if t.get("version") else "")
+            out.append({"id": t.get("id"), "title": title, "isrc": t.get("isrc", ""),
+                        "artist": {"name": (t.get("performer") or {}).get("name", "")},
+                        "streamable": t.get("streamable", True)})
+    else:
+        for t in (resp or {}).get("items", []):
+            title = t.get("title", "") + (f" ({t['version']})" if t.get("version") else "")
+            out.append({"id": t.get("id"), "title": title, "isrc": t.get("isrc", ""),
+                        "artist": {"name": ((t.get("artists") or [{}])[0]).get("name", "")},
+                        "streamable": t.get("streamReady", True)})
+    return [c for c in out if c["id"] and c.get("streamable", True)]
+
+
+async def _sr_search(client, source: str, query: str) -> list:
+    if source == "qobuz":
+        return _sr_items(source, await client.search("track", query, limit=10))
+    resp = await client._api_request("search/tracks", params={"query": query, "limit": 10})
+    return _sr_items(source, resp)
+
+
+def _sr_track_url(source: str, tid) -> str:
+    return (f"https://open.qobuz.com/track/{tid}" if source == "qobuz"
+            else f"https://tidal.com/browse/track/{tid}")
+
+
+def _split_artist_title(t: dict):
+    raw_artists = [a for a in t.get("artists", []) if a and a.strip()]
+    artist = ", ".join(raw_artists) if raw_artists else ""
+    title = t["name"]
+    if not artist and " - " in title:
+        parts = title.split(" - ", 1)
+        if len(_clean_title(parts[1])) >= 3:
+            artist, title = parts[0].strip(), parts[1].strip()
+    if title.lower().endswith((".wav", ".mp3", ".flac", ".m4a")):
+        title = title.rsplit(".", 1)[0]
+    return artist, title
+
+
+def _yt_search(source: str, artist: str, title: str) -> list:
+    """Ranked YouTube / SoundCloud results for a song: [(url, display, score), ...],
+    only those above MIN_MATCH_SCORE. YouTube's "Artist - Topic" audio is preferred."""
+    q = f"{artist} - {title}" if artist else title
+    prefix = "ytsearch6:" if source == "youtube" else "scsearch8:"
+    info = ytdlp_info(prefix + q)
+    ranked = []
+    for e in (info or {}).get("entries") or []:
+        url = e.get("url") or e.get("webpage_url")
+        if not url:
+            continue
+        if source == "youtube" and not url.startswith("http"):
+            url = f"https://www.youtube.com/watch?v={e.get('id')}"
+        if source == "soundcloud" and 0 < (e.get("duration") or 0) <= 31:
+            continue  # SoundCloud Go+ tracks only give a 30 s preview
+        tr = _ytdlp_entry_to_track(e)
+        channel = (e.get("channel") or e.get("uploader") or "")
+        cand = {"id": url, "title": tr["name"], "artist": {"name": (tr["artists"] or [channel])[0]}}
+        score = find_best_match([cand], artist, title)[1]
+        if score >= MIN_MATCH_SCORE:
+            bonus = 0.06 if channel.endswith("- Topic") else 0
+            ranked.append((score + bonus, url, f"{cand['artist']['name']} - {cand['title']}", score))
+    ranked.sort(key=lambda r: -r[0])
+    return [(url, disp, score) for _, url, disp, score in ranked]
+
+
+def glob_escape(s: str) -> str:
+    import glob as _glob
+    return _glob.escape(s)
+
+
+def _safe_filename(s: str) -> str:
+    return re.sub(r'[/\\:*?"<>|]', "", s).strip()[:150] or "track"
+
+
+async def _yt_download(ws, url: str, artist: str, title: str, album: str = ""):
+    """Download one song with yt-dlp into MUSIC_DIR and tag it. Returns the file name or None."""
+    base = _safe_filename(f"{artist} - {title}" if artist else title)
+    for ext in AUDIO_EXTS:
+        if os.path.exists(os.path.join(MUSIC_DIR, base + ext)):
+            await send_msg(ws, "info", "    already downloaded")
+            return base + ext
+    cmd = [YTDLP_BIN, "-f", "bestaudio/best", "-x", "--no-playlist", "--no-progress",
+           "--embed-metadata", "--print", "after_move:filepath",
+           "-o", os.path.join(MUSIC_DIR, base + ".%(ext)s"), url]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    _track_proc(proc)
+    out, err = await proc.communicate()
+    path = (out.decode(errors="replace").strip().splitlines() or [""])[-1]
+    if proc.returncode != 0 or not path or not os.path.exists(path):
+        for f in Path(MUSIC_DIR).glob(glob_escape(base) + ".*"):  # no half-done files
+            f.unlink(missing_ok=True)
+        msg = (err.decode(errors="replace").strip().splitlines() or ["?"])[-1]
+        msg = re.sub(r"^ERROR:\s*(\[\w+\]\s*[\w%:-]+:\s*)?", "", msg)
+        await send_msg(ws, "error", f"    can't download: {msg[:140]}")
+        return None
+    try:  # clean tags so Navidrome groups it properly
+        import mutagen
+        f = mutagen.File(path, easy=True)
+        if f is not None:
+            if artist:
+                f["artist"] = artist
+            f["title"] = title
+            if album:
+                f["album"] = album
+            f.save()
+    except Exception:
+        pass
+    return os.path.basename(path)
+
+
+def _write_m3u(names, playlist_name):
+    """Write MUSIC_DIR/<playlist>.m3u8 from "Artist - Title" names. Returns the safe name."""
+    all_audio = set(f for f in os.listdir(MUSIC_DIR) if f.endswith(AUDIO_EXTS))
+    entries = []
+    for name in names:
+        found = next((name + ext for ext in AUDIO_EXTS if name + ext in all_audio), None)
+        if not found:
+            prefix = name[:20].lower()
+            found = next((f for f in sorted(all_audio) if f.lower().startswith(prefix)), None)
+        entries.append(found or f"{name}.flac")
+    safe_name = re.sub(r'\.(wav|mp3|flac|m4a|ogg)$', '', playlist_name, flags=re.IGNORECASE)
+    safe_name = re.sub(r'[/\\:*?"<>|]', '-', safe_name).strip()[:80] or "playlist"
+    with open(os.path.join(MUSIC_DIR, f"{safe_name}.m3u8"), "w", encoding="utf-8") as f:
+        f.write("#EXTM3U\n")
+        for pf in entries:
+            f.write(f"#EXTINF:-1,{pf.rsplit('.', 1)[0]}\n{pf}\n")
+    return safe_name, len(entries)
+
+
+async def download_tracks_alt(ws, session, tracks, playlist_name=None):
+    """Same as the Deezer pipeline, but matches and downloads on another source."""
+    source = _job_source(session)
+    label = SOURCES[source]["name"]
+    loop = asyncio.get_event_loop()
+    await send_msg(ws, "info", f"Source: {label} ({SOURCES[source]['quality']})")
+    await send_msg(ws, "info", f"Matching {len(tracks)} tracks on {label}...")
+
+    client = None
+    if source in ("qobuz", "tidal"):
+        if not session_sources(session["config_path"]).get(source):
+            await send_msg(ws, "error", f"{label} isn't connected: add your account in the app (Settings → Sources).")
+            return
+        try:
+            client = await _sr_client(source, session["config_path"])
+        except Exception as e:
+            await send_msg(ws, "error", f"{label} login failed ({e.__class__.__name__}): reconnect it in Settings → Sources.")
+            return
+
+    urls, names, failed, downloaded = [], [], [], 0
+    try:
+        for i, t in enumerate(tracks, 1):
+            artist, title = _split_artist_title(t)
+            display = f"{artist or '?'} - {title}"
+            await send_msg(ws, "info", f"[{i}/{len(tracks)}] {display}")
+
+            if client is not None:
+                best, score = None, 0.0
+                isrc = t.get("isrc", "")
+                if isrc:
+                    cands = await _sr_search(client, source, isrc)
+                    exact = [c for c in cands if (c.get("isrc") or "").upper() == isrc.upper()]
+                    if exact:
+                        best, score = exact[0], 1.0
+                if best is None:
+                    cands = await _sr_search(client, source, f"{artist} {title}".strip())
+                    if cands:
+                        best, score = find_best_match(cands, artist, title)
+                if best is None or score < MIN_MATCH_SCORE:
+                    await send_msg(ws, "error", f"    not found on {label}")
+                    failed.append(display)
+                    continue
+                await send_msg(ws, "info", f"    match: {best['artist']['name']} - {best['title']} ({score:.2f})")
+                urls.append(_sr_track_url(source, best["id"]))
+                names.append(f"{best['artist']['name']} - {best['title']}")
+                continue
+
+            # YouTube / SoundCloud through yt-dlp, one song at a time
+            host = "soundcloud.com" if source == "soundcloud" else "youtu"
+            if host in (t.get("url") or ""):
+                hits = [(t["url"], display, 1.0)]
+            else:
+                hits = await loop.run_in_executor(None, _yt_search, source, artist, title)
+            if not hits:
+                await send_msg(ws, "error", f"    not found on {label}")
+                failed.append(display)
+                continue
+            fname = None
+            for url, disp, score in hits[:3]:  # next best if one is blocked (DRM, region...)
+                await send_msg(ws, "info", f"    match: {disp} ({score:.2f})")
+                fname = await _yt_download(ws, url, artist, title, t.get("album", ""))
+                if fname:
+                    break
+            if fname:
+                downloaded += 1
+                names.append(fname.rsplit(".", 1)[0])
+            else:
+                failed.append(display)
+    finally:
+        if client is not None:
+            await client.session.close()
+
+    if urls:
+        await send_msg(ws, "info", f"Downloading {len(urls)} tracks from {label}...")
+        await run_rip_file(urls, lambda t, m: send_msg(ws, t, m), config_path=session["config_path"])
+        downloaded = len(urls)
+    if not downloaded:
+        await send_msg(ws, "error", "Nothing to download.")
+        if failed:
+            await send_msg(ws, "info", "No match tracks:")
+            for f in failed:
+                await send_msg(ws, "info", f"  - {f}")
+        return
+    await send_msg(ws, "success", f"DONE. {downloaded} downloaded, 0 unavailable, {len(failed)} no match.")
+    if failed:
+        await send_msg(ws, "info", "No match tracks:")
+        for f in failed:
+            await send_msg(ws, "info", f"  - {f}")
+    safe = None
+    if playlist_name:
+        safe, count = _write_m3u(names, playlist_name)
+        await send_msg(ws, "success", f"Playlist created: {safe} ({count} tracks)")
+    await trigger_navidrome_rescan(ws)
+    if safe:
+        await make_playlists_public(ws, expected_name=safe)
+
+
+def deezer_api(path: str):
+    try:
+        req = urllib.request.Request(f"https://api.deezer.com/{path}", headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return {}
+
+
+def _dz_track(t: dict, album: str = "") -> dict:
+    return {"name": t.get("title", ""), "artists": [(t.get("artist") or {}).get("name", "")],
+            "isrc": t.get("isrc", ""), "duration": t.get("duration", 0),
+            "album": album or (t.get("album") or {}).get("title", "")}
+
+
+async def deezer_url_other_source(ws, session, url: str):
+    """A Deezer link (or Deezer album/artist found by name) downloaded from another source."""
+    loop = asyncio.get_event_loop()
+    m = re.search(r"deezer\.com/(?:[a-z]{2}/)?(track|album|playlist|artist)/(\d+)", url)
+    if not m:
+        await send_msg(ws, "error", "Unsupported Deezer link.")
+        return
+    kind, did = m.groups()
+    if kind == "track":
+        t = await loop.run_in_executor(None, deezer_api, f"track/{did}")
+        await send_msg(ws, "info", f"Track: {t.get('title')} by {(t.get('artist') or {}).get('name')}")
+        await download_tracks_alt(ws, session, [_dz_track(t)])
+    elif kind == "album":
+        al = await loop.run_in_executor(None, deezer_api, f"album/{did}")
+        tracks = [_dz_track(t, al.get("title", "")) for t in (al.get("tracks") or {}).get("data", [])]
+        await send_msg(ws, "info", f"Album: {al.get('title')} by {(al.get('artist') or {}).get('name')} ({len(tracks)} tracks)")
+        await download_tracks_alt(ws, session, tracks)
+    elif kind == "playlist":
+        name, pl = await loop.run_in_executor(None, deezer_get_playlist_info, did)
+        tracks = [{"name": t["name"], "artists": [t["artist"]], "isrc": "", "duration": t["duration"]} for t in pl]
+        await send_msg(ws, "info", f"Playlist: {name} ({len(tracks)} tracks)")
+        await download_tracks_alt(ws, session, tracks, playlist_name=name)
+    else:
+        ar = await loop.run_in_executor(None, deezer_api, f"artist/{did}")
+        await rip_artist_other_source(ws, session, ar)
+
+
+async def rip_artist_other_source(ws, session, artist: dict):
+    loop = asyncio.get_event_loop()
+    albums = await loop.run_in_executor(None, deezer_get_artist_albums, artist["id"])
+    tracks, seen = [], set()
+    for al in albums:
+        for t in await loop.run_in_executor(None, deezer_get_album_tracks, al["id"]):
+            key = _norm(t.get("title", ""))
+            if key not in seen:
+                seen.add(key)
+                tracks.append(_dz_track(t, al.get("title", "")))
+    await send_msg(ws, "info", f"Artist: {artist.get('name')} ({len(albums)} releases, {len(tracks)} songs)")
+    await download_tracks_alt(ws, session, tracks)
 
 
 FLAC_MB_PER_SEC = 0.117
@@ -1985,7 +2400,8 @@ async def _job_worker():
         sink = JobSink(job)
         CURRENT_JOB.set(job)
         task = asyncio.create_task(handle_input(
-            sink, {"config_path": job["config_path"], "user": job["user"]}, job["input"]))
+            sink, {"config_path": job["config_path"], "user": job["user"],
+                   "source": job.get("source", "deezer")}, job["input"]))
         job["_task"] = task
         try:
             await task
@@ -2031,6 +2447,7 @@ def _session_from_request(request: Request):
 class JobRequest(BaseModel):
     input: str
     public: bool = True
+    source: str = "deezer"
 
 
 @app.post("/api/jobs")
@@ -2040,6 +2457,11 @@ async def create_job(req: JobRequest, request: Request):
     text = (req.input or "").strip()
     if not text or len(text) > 2000:
         raise HTTPException(400, detail="lien ou texte vide")
+    source = (req.source or "deezer").lower()
+    if source not in SOURCES:
+        raise HTTPException(400, detail=f"unknown source {source} ({', '.join(SOURCES)})")
+    if not session_sources(sess["config_path"]).get(source):
+        raise HTTPException(400, detail=f"{SOURCES[source]['name']} isn't connected (Settings → Sources)")
     if JOB_QUEUE is None:
         JOB_QUEUE = asyncio.Queue()
         asyncio.create_task(_job_worker())
@@ -2050,7 +2472,7 @@ async def create_job(req: JobRequest, request: Request):
         "errors": 0, "summary": "", "playlist": "", "error": "",
         "log": [], "created": time.time(), "updated": time.time(),
         "started": None, "finished": None,
-        "public": req.public, "paused": False,
+        "public": req.public, "paused": False, "source": source,
     }
     JOBS[job["id"]] = job
     await JOB_QUEUE.put(job["id"])
@@ -2130,7 +2552,11 @@ class LoginRequest(BaseModel):
     navidrome_url: str = ""
     username: str
     password: str
-    arl: str
+    arl: str = ""          # optional: without it Deezer isn't available as a source
+    # optional other sources, see /api/sources
+    qobuz_email: str = ""
+    qobuz_password: str = ""
+    tidal: dict = {}
 
 
 class VerifyRequest(BaseModel):
@@ -2147,15 +2573,26 @@ def api_login(req: LoginRequest):
     if not ok:
         raise HTTPException(401, detail=err)
 
-    if not validate_deezer_arl(req.arl):
+    if req.arl.strip() and not validate_deezer_arl(req.arl):
         raise HTTPException(
             401,
-            detail="ARL Deezer invalide ou expirée "
+            detail="Deezer ARL invalid or expired "
                    "(deezer.com → F12 → Application → Cookies → arl)",
         )
 
     token = secrets.token_urlsafe(32)
     config_path = write_session_config(token, req.arl.strip())
+    warnings = []
+    if req.qobuz_email.strip() and req.qobuz_password:
+        ok_q, msg = _set_qobuz(config_path, req.qobuz_email.strip(), req.qobuz_password)
+        if not ok_q:
+            warnings.append(msg)
+    if req.tidal.get("access_token"):
+        _set_tidal(config_path, req.tidal)
+        try:
+            tidal_refresh_if_needed(config_path)
+        except Exception:
+            pass
     base = navidrome_url.rstrip("/")
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
@@ -2166,7 +2603,8 @@ def api_login(req: LoginRequest):
         "config_path": config_path,
         "ts": time.time(),
     }
-    return {"token": token, "user": req.username}
+    return {"token": token, "user": req.username,
+            "sources": session_sources(config_path), "warnings": warnings}
 
 
 @app.post("/api/verify")
@@ -2177,6 +2615,132 @@ def api_verify(req: VerifyRequest):
         raise HTTPException(401, detail="session expirée")
     sess["ts"] = time.time()
     return {"user": sess["user"]}
+
+
+# ---------------- download sources (Qobuz / Tidal accounts) ----------------
+TIDAL_KEYS = ("user_id", "country_code", "access_token", "refresh_token", "token_expiry")
+
+
+def _set_qobuz(config_path: str, email: str, password: str):
+    """Store Qobuz credentials in the session config if they work. (ok, message)"""
+    pw_md5 = hashlib.md5(password.encode()).hexdigest()
+    backup = Path(config_path).read_text(encoding="utf-8")
+    update_session_config(config_path, "qobuz",
+                          {"email_or_userid": email, "password_or_token": pw_md5, "use_auth_token": False})
+    ok, msg = asyncio.run(qobuz_check_login(email, pw_md5, config_path))
+    if not ok:
+        Path(config_path).write_text(backup, encoding="utf-8")
+    return ok, msg
+
+
+def _set_tidal(config_path: str, tokens: dict):
+    update_session_config(config_path, "tidal",
+                          {k: str(tokens.get(k, "")) for k in TIDAL_KEYS})
+
+
+class QobuzRequest(BaseModel):
+    email: str = ""
+    password: str = ""
+
+
+class TidalPollRequest(BaseModel):
+    device_code: str
+
+
+@app.get("/api/sources")
+def list_sources(request: Request):
+    sess = _session_from_request(request)
+    avail = session_sources(sess["config_path"])
+    return [{"id": k, **v, "available": avail.get(k, False)} for k, v in SOURCES.items()]
+
+
+@app.post("/api/sources/qobuz")
+def connect_qobuz(req: QobuzRequest, request: Request):
+    """Connect (email + password) or disconnect (empty email) Qobuz for this login."""
+    sess = _session_from_request(request)
+    if not req.email.strip():
+        update_session_config(sess["config_path"], "qobuz", {"email_or_userid": "", "password_or_token": ""})
+        return {"sources": session_sources(sess["config_path"])}
+    ok, msg = _set_qobuz(sess["config_path"], req.email.strip(), req.password)
+    if not ok:
+        raise HTTPException(400, detail=msg)
+    return {"sources": session_sources(sess["config_path"])}
+
+
+def _tidal_auth(data: dict) -> dict:
+    """POST to Tidal's OAuth token endpoint. streamrip sends the client secret as
+    HTTP Basic auth, which Tidal's CDN now blocks (403); in the body it works."""
+    from streamrip.client import tidal as _T
+    body = {"client_id": _T.CLIENT_ID, "client_secret": _T.AUTH.password,
+            "scope": "r_usr w_usr w_sub", **data}
+    r = requests.post(f"{_T.AUTH_URL}/token", data=body, timeout=20)
+    try:
+        return r.json()
+    except ValueError:
+        return {"status": r.status_code, "error": "blocked"}
+
+
+def tidal_refresh_if_needed(config_path: str):
+    """Refresh the Tidal token ourselves when it expires within a day, so the
+    `rip` process never tries streamrip's (blocked) refresh."""
+    content = Path(config_path).read_text(encoding="utf-8")
+    def val(key):
+        m = re.search(rf'(?ms)^\[tidal\][^\[]*?^{key}\s*=\s*"?([^"\n]*)', content)
+        return m.group(1) if m else ""
+    refresh, expiry = val("refresh_token"), val("token_expiry")
+    if not refresh:
+        return
+    try:
+        if float(expiry or 0) - time.time() > 86400:
+            return
+    except ValueError:
+        pass
+    resp = _tidal_auth({"grant_type": "refresh_token", "refresh_token": refresh})
+    if resp.get("access_token"):
+        update_session_config(config_path, "tidal", {
+            "access_token": resp["access_token"],
+            "token_expiry": str(resp.get("expires_in", 604800) + time.time())})
+
+
+@app.post("/api/sources/tidal/start")
+def tidal_start(request: Request):
+    """Start Tidal's device login: open `url` in a browser, then poll."""
+    _session_from_request(request)
+    from streamrip.client import tidal as _T
+    r = requests.post(f"{_T.AUTH_URL}/device_authorization",
+                      data={"client_id": _T.CLIENT_ID, "scope": "r_usr w_usr w_sub"}, timeout=20)
+    d = r.json()
+    url = d.get("verificationUriComplete", "")
+    if not url:
+        raise HTTPException(502, detail="Tidal didn't return a login link")
+    if not url.startswith("http"):
+        url = "https://" + url
+    return {"device_code": d["deviceCode"], "url": url, "interval": d.get("interval", 2)}
+
+
+@app.post("/api/sources/tidal/poll")
+def tidal_poll(req: TidalPollRequest, request: Request):
+    """pending | ok (tokens saved for this login and returned for the app to keep) | error"""
+    sess = _session_from_request(request)
+    resp = _tidal_auth({"device_code": req.device_code,
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+    if resp.get("access_token"):
+        info = {"user_id": resp["user"]["userId"], "country_code": resp["user"]["countryCode"],
+                "access_token": resp["access_token"], "refresh_token": resp["refresh_token"],
+                "token_expiry": resp["expires_in"] + time.time()}
+        _set_tidal(sess["config_path"], info)
+        return {"status": "ok", "tokens": {k: str(info[k]) for k in TIDAL_KEYS},
+                "sources": session_sources(sess["config_path"])}
+    if resp.get("error") in ("authorization_pending", "slow_down"):
+        return {"status": "pending"}
+    return {"status": "error", "detail": "Tidal login expired or refused, start again"}
+
+
+@app.post("/api/sources/tidal/disconnect")
+def tidal_disconnect(request: Request):
+    sess = _session_from_request(request)
+    _set_tidal(sess["config_path"], {})
+    return {"sources": session_sources(sess["config_path"])}
 
 
 @app.get("/", response_class=HTMLResponse)

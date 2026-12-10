@@ -3,15 +3,19 @@
 # Rip Stream
 
 Share a song, album, playlist or artist from **any music app** to Rip Stream.
-Your server finds it on Deezer, downloads it in **FLAC** into **Navidrome**,
+Your server finds it on the source you pick (**Deezer, Qobuz, Tidal, YouTube or
+SoundCloud**), downloads it (FLAC when the source has it) into **Navidrome**,
 builds the playlist, and your phone tells you when it's ready.
+
+<p align="center"><img src="docs/media/installer.gif" width="720" alt="The interactive installer: questions, settings menu, install"></p>
+<p align="center"><sub>The installer (<a href="docs/media/installer.mp4">MP4 version</a>)</sub></p>
 
 ```
 Spotify / YouTube / Apple Music / …  ──share──▶  Rip Stream app
                                                     │ POST /api/jobs
                                                     ▼
                                     Rip Stream server (this repo, Python)
-                                      resolves the link → matches on Deezer
+                                      resolves the link → matches on your source
                                                     │ streamrip
                                                     ▼
                                     FLAC files + playlist in Navidrome
@@ -27,7 +31,7 @@ polls the job and posts a notification with the result.
 | | |
 |---|---|
 | A Linux server | Debian/Ubuntu, Fedora, Arch or NixOS. 1 GB RAM is enough. Disk for your music. |
-| A Deezer account | **Paid** (Premium/HiFi) for FLAC. You give its `arl` cookie, see [docs/SETUP.md](docs/SETUP.md#5-get-your-deezer-arl). |
+| One download source | **Deezer Premium**, **Qobuz Studio/Sublime** or **Tidal** for FLAC; or nothing at all with YouTube / SoundCloud (lossy). See [docs/SOURCES.md](docs/SOURCES.md). |
 | An Android phone | Android 8+. |
 | Optional | A Spotify developer app (free, better Spotify support), a domain + Cloudflare, or Tailscale. |
 
@@ -36,11 +40,15 @@ polls the job and posts a notification with the result.
 ```sh
 git clone https://github.com/VikouOff/rip-stream.git && cd rip-stream
 
-# A) Native install (systemd + Navidrome in Docker)
-sudo ./scripts/setup.sh                    # add --cli-name rip to choose the command name
+# Interactive installer: asks for folders, ports, command name, exposure…
+sudo ./scripts/setup.sh
 
-# B) Or everything in Docker
-sudo ./scripts/setup.sh --docker
+# Change any setting later (numbered menu), or remove everything
+sudo ./scripts/setup.sh --settings
+sudo ./scripts/setup.sh --uninstall
+
+# No questions: defaults + flags (native or --docker)
+sudo ./scripts/setup.sh -y --docker --cli-name rip --port 5050
 
 # Build the Android app and let the server host it
 ./scripts/build-apk.sh --server https://rip.example.com --publish
@@ -53,7 +61,8 @@ from a blank server to the first download.
 
 | Doc | What's in it |
 |---|---|
-| [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), Deezer ARL, Spotify keys, first rip |
+| [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), installer questions and settings menu, Deezer ARL, Spotify keys, first rip |
+| [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; what needs a subscription; what's impossible (DRM) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |
 | [docs/ANDROID.md](docs/ANDROID.md) | Building, signing and installing the app; using it; settings and themes |
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |
@@ -70,7 +79,7 @@ Tracks, albums, playlists and artists from:
 | Deezer (incl. `deezer.page.link`) | ✓ | ✓ | ✓ | ✓ |
 | Apple Music | ✓ | ✓ | ✓ | ✓ |
 | Tidal (incl. mixes) | ✓ | ✓ | ✓ | ✓ |
-| Qobuz | ✓ | ✓ | ✗ needs login | ✓ |
+| Qobuz | ✓ | ✓ | ✓ with a Qobuz login | ✓ |
 | YouTube / YouTube Music | ✓ | ✓ | ✓ | ✓ |
 | SoundCloud | ✓ | ✓ (sets) | ✓ | ✓ |
 | Bandcamp | ✓ | ✓ | – | ✓ (discography) |
@@ -79,8 +88,22 @@ Tracks, albums, playlists and artists from:
 | Amazon Music | ✓ (from the shared text) | – | – | – |
 | Plain text `Artist - Title` | ✓ | | | |
 
-Everything is downloaded **from Deezer**: a song that isn't on Deezer is
-reported as "missing" (the notification lists them).
+These are the links you can **share**. The audio is downloaded from the
+**source** you choose:
+
+| Source | Quality | Needs |
+|---|---|---|
+| Deezer | FLAC 16/44.1 | Deezer **Premium** (free = MP3 128) + your ARL cookie |
+| Qobuz | FLAC up to 24/192 | **Qobuz Studio/Sublime** subscription |
+| Tidal | FLAC 16/44.1 (24-bit on HiFi Plus) | **Tidal** subscription, log in once from the app or CLI |
+| YouTube | Opus/AAC ~128–160 kbps, lossy | nothing |
+| SoundCloud | 128 kbps, lossy | nothing (label tracks are often DRM/preview-only) |
+
+**Not possible as a download source** (DRM): Spotify, Apple Music, Amazon
+Music, YouTube Music Premium's 256 kbps stream. Their links still work: tracks
+are matched on your source. Details in [docs/SOURCES.md](docs/SOURCES.md).
+A song your source doesn't have is reported as "missing" (the notification
+lists them).
 
 ## Repository layout
 
@@ -102,14 +125,16 @@ deploy/
   nixos/ripstream.nix             NixOS service
   nixos/navidrome.nix             NixOS Navidrome + nginx router
 scripts/
-  setup.sh               installer
+  setup.sh               interactive installer + settings menu (--settings, --uninstall)
   build-apk.sh           builds and signs the APK
   update.sh              update after git pull
 assets/icon.svg          app icon
+docs/media/              installer demo (GIF + MP4)
 ```
 
 ## Legal
 
-Rip Stream downloads from Deezer with **your own** account. Only download music
-you have the right to keep, and respect Deezer's terms in your country. This
+Rip Stream downloads with **your own** accounts. Only download music you have
+the right to keep, and respect each service's terms in your country. It does
+not break DRM. This
 project is for personal, self-hosted use.

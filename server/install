@@ -5,6 +5,13 @@ Usage (the command name is chosen at setup, rip-stream by default):
   rip-stream https://open.spotify.com/playlist/...
   rip-stream https://music.apple.com/fr/album/...
   rip-stream "Daft Punk - One More Time"
+  rip-stream -s qobuz https://open.spotify.com/album/...   # pick where to download from
+
+Options:
+  -s, --source NAME   deezer (default) | qobuz | tidal | youtube | soundcloud
+                      (or set "source" in the config file)
+  --sources           show which sources your login can use
+  --tidal-login       link a Tidal account (opens a tidal.com login link)
 
 Works with Spotify, Deezer, Apple Music, Tidal, Qobuz, YouTube / YouTube Music,
 SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music and short links.
@@ -79,34 +86,48 @@ def save_token(token):
 
 
 def api_login(conf):
-    try:
-        arl = open(conf["arl_file"]).read().strip()
-    except OSError as e:
-        die(f"can't read the ARL file {conf['arl_file']}: {e}")
+    arl = ""
+    if conf.get("arl_file"):
+        try:
+            arl = open(conf["arl_file"]).read().strip()
+        except OSError as e:
+            die(f"can't read the ARL file {conf['arl_file']}: {e}")
+    qpass = ""
+    if conf.get("qobuz_password_file"):
+        try:
+            qpass = open(conf["qobuz_password_file"]).read().strip()
+        except OSError as e:
+            die(f"can't read the Qobuz password file {conf['qobuz_password_file']}: {e}")
     body = json.dumps({
         "navidrome_url": conf.get("navidrome_url", ""),
         "username": conf["username"],
         "password": conf["password"],
         "arl": arl,
+        "qobuz_email": conf.get("qobuz_email", ""),
+        "qobuz_password": qpass or conf.get("qobuz_password", ""),
+        "tidal": conf.get("tidal") or {},
     }).encode()
     req = urllib.request.Request(
         BASE + "/api/login", data=body,
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read())["token"]
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read())
     except urllib.error.HTTPError as e:
         try:
             detail = json.loads(e.read()).get("detail", "")
         except Exception:
             detail = ""
-        if "ARL" in detail:
-            detail += f" — mets l'ARL à jour dans {conf['arl_file']}"
-        die(f"login refusé ({e.code}): {detail}")
+        if "ARL" in detail and conf.get("arl_file"):
+            detail += f" (update the ARL in {conf['arl_file']})"
+        die(f"login refused ({e.code}): {detail}")
     except urllib.error.URLError as e:
-        die(f"streamrip-web injoignable sur {BASE}: {e.reason} "
-            f"(systemctl status streamrip-web)")
+        die(f"Rip Stream server unreachable at {BASE}: {e.reason} "
+            f"(systemctl status ripstream)")
+    for w in data.get("warnings") or []:
+        print(f"{C['prompt']}! {w}{C['end']}", file=sys.stderr)
+    return data["token"]
 
 
 def api(token, method, path, body=None):
@@ -127,9 +148,9 @@ def _new_entries(prev, log):
     return log
 
 
-def drive(token, text):
+def drive(token, text, source):
     """Queue a background job (same as the Android app) and stream its log."""
-    job = api(token, "POST", "/api/jobs", {"input": text, "public": True})
+    job = api(token, "POST", "/api/jobs", {"input": text, "public": True, "source": source})
     seen = []
     try:
         while True:
@@ -150,9 +171,9 @@ def drive(token, text):
 
 
 def fix_m3u():
-    """Corrige les m3u récents dont une entrée pointe vers un fichier absent :
-    streamrip supprime les caractères interdits (* < > " | ? :) des noms.
-    Puis touche le dossier pour relancer le scan Navidrome."""
+    """Fix recent m3u files whose entries point to a missing file: streamrip
+    strips forbidden characters (* < > " | ? :) from names. Then touch the
+    folder so Navidrome rescans."""
     import glob
     now = time.time()
     fixed = 0
@@ -178,8 +199,67 @@ def fix_m3u():
             fixed += 1
     if fixed:
         os.utime(MUSIC_DIR, None)
-        print(f"{C['info']}→ {fixed} m3u corrigé(s) (noms sanitisisés), "
-              f"rescan Navidrome déclenché{C['end']}")
+        print(f"{C['info']}→ fixed {fixed} playlist file(s), "
+              f"Navidrome rescan triggered{C['end']}")
+
+
+SOURCES = ("deezer", "qobuz", "tidal", "youtube", "soundcloud")
+
+
+def load_conf():
+    try:
+        return json.load(open(CONF_FILE))
+    except (OSError, ValueError) as e:
+        die(f"can't read {CONF_FILE} ({e.__class__.__name__}).\n"
+            '  Create it (chmod 600) with: {"username": "...", "password": "...", '
+            '"arl_file": "/path/to/arl"}\n  See docs/CLI.md')
+
+
+def save_conf(conf):
+    os.makedirs(os.path.dirname(CONF_FILE), exist_ok=True)
+    fd = os.open(CONF_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(conf, f, indent=2)
+
+
+def session(conf):
+    token = cached_token()
+    if token:
+        try:
+            api(token, "GET", "/api/sources")
+            return token
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+        except urllib.error.URLError as e:
+            die(f"Rip Stream server unreachable at {BASE}: {e.reason}")
+    token = api_login(conf)
+    save_token(token)
+    return token
+
+
+def show_sources(token):
+    for s in api(token, "GET", "/api/sources"):
+        mark = f"{C['success']}✓" if s["available"] else f"{C['logo']}·"
+        print(f"{mark} {s['id']:<11}{C['end']} {s.get('quality', '')}"
+              + ("" if s["available"] else f"  {C['logo']}({s.get('needs', 'not connected')}){C['end']}"))
+
+
+def tidal_login(conf, token):
+    start = api(token, "POST", "/api/sources/tidal/start", {})
+    print(f"Open this link and log in to Tidal:\n  {C['info']}{start['url']}{C['end']}")
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        time.sleep(max(2, int(start.get("interval", 2))))
+        r = api(token, "POST", "/api/sources/tidal/poll", {"device_code": start["device_code"]})
+        if r["status"] == "ok":
+            conf["tidal"] = r["tokens"]
+            save_conf(conf)
+            print(f"{C['success']}Tidal connected{C['end']} (tokens saved in {CONF_FILE})")
+            return
+        if r["status"] == "error":
+            die(r.get("detail", "Tidal login failed"))
+    die("Tidal login timed out, run --tidal-login again")
 
 
 def main():
@@ -187,34 +267,55 @@ def main():
     # setup.sh installs a small wrapper that passes the chosen command name.
     name = os.environ.get("RIPSTREAM_CLI_NAME") or os.path.basename(sys.argv[0])
     as_install = name == "install"
-    if as_install and (not args or not URL_RE.match(args[0].strip())):
+    source = None
+    action = None
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-s", "--source") and i + 1 < len(args):
+            source = args[i + 1].lower()
+            i += 2
+            continue
+        if a.startswith("--source="):
+            source = a.split("=", 1)[1].lower()
+        elif a in ("--sources", "--tidal-login"):
+            action = a
+        else:
+            rest.append(a)
+        i += 1
+    if as_install and not action and (not rest or not URL_RE.match(rest[0].strip())):
         # Named `install`: anything that is not a music link goes to coreutils.
         os.execv(REAL_INSTALL, ["install"] + args)
-    if not args or args[0] in ("-h", "--help"):
+    if not action and (not rest or rest[0] in ("-h", "--help")):
         print(__doc__)
-        sys.exit(0 if args else 2)
-    if not as_install:
-        # `rip-stream`: any link, or free text like "Artist - Title".
-        args = [" ".join(args)]
+        sys.exit(0 if rest else 2)
 
-    url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", args[0].strip())
+    conf = load_conf()
+    source = source or conf.get("source") or "deezer"
+    if source not in SOURCES:
+        die(f"unknown source '{source}' (use one of: {', '.join(SOURCES)})", 2)
     try:
-        conf = json.load(open(CONF_FILE))
-    except (OSError, ValueError) as e:
-        die(f"can't read {CONF_FILE} ({e.__class__.__name__}).\n"
-            '  Create it (chmod 600) with: {"username": "...", "password": "...", '
-            '"arl_file": "/path/to/arl"}\n  See docs/CLI.md')
-
-    token = cached_token()
-    if not token:
-        token = api_login(conf)
-        save_token(token)
-    try:
-        ok = drive(token, url)
+        token = session(conf)
+        if action == "--sources":
+            show_sources(token)
+            return
+        if action == "--tidal-login":
+            tidal_login(conf, token)
+            # log in again so the server session picks the tokens up
+            save_token(api_login(conf))
+            return
+        text = rest[0] if as_install else " ".join(rest)
+        text = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", text.strip())
+        ok = drive(token, text, source)
     except KeyboardInterrupt:
         die("interrupted, job cancelled (files already ripped are kept)", 130)
     except urllib.error.HTTPError as e:
-        die(f"server: HTTP {e.code} {e.read().decode(errors='replace')[:200]}")
+        try:
+            detail = json.loads(e.read()).get("detail", "")
+        except Exception:
+            detail = ""
+        die(f"server: HTTP {e.code} {detail}")
     fix_m3u()
     sys.exit(0 if ok else 1)
 

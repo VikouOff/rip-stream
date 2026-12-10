@@ -1,84 +1,335 @@
 #!/usr/bin/env bash
-# Rip Stream server installer.
+# Rip Stream interactive installer.
 #
-#   sudo ./scripts/setup.sh              # native install (systemd), asks a few questions
-#   sudo ./scripts/setup.sh --docker     # Navidrome + Rip Stream with docker compose
-#   sudo ./scripts/setup.sh -y           # accept every default, no questions
+#   sudo ./scripts/setup.sh              first run: step-by-step questions, then a
+#                                        settings menu to review before installing.
+#                                        Next runs: opens the settings menu with
+#                                        your saved answers (change, re-apply).
+#   sudo ./scripts/setup.sh --settings   go straight to the settings menu
+#   sudo ./scripts/setup.sh --wizard     ask every question again
+#   sudo ./scripts/setup.sh -y           no questions: saved settings or defaults
+#   sudo ./scripts/setup.sh --uninstall  remove service, command and program files
+#                                        (keeps music, Navidrome and settings)
 #
-# Options:
-#   --docker            use docker compose instead of a native install
-#   --no-navidrome      don't install Navidrome (you already run one)
-#   --no-service        don't install/start the systemd unit (NixOS: use deploy/nixos)
-#   --music-root DIR    Navidrome music folder        (default /var/lib/navidrome/music)
-#   --navidrome-data D  Navidrome data folder (DB)     (default /var/lib/navidrome/data)
-#   --host ADDR         address the server listens on  (default 127.0.0.1)
-#   --port N            port                           (default 5050)
-#   --cli-name NAME     name of the terminal command   (default rip-stream)
-#                       e.g. rip, music, dl… or "install" (then normal
-#                       `install` usage still goes to coreutils)
-#   --cli-dir DIR       where to put it                (default /usr/local/bin)
-#   --no-cli            don't install the terminal command
-#   -y, --yes           non-interactive
+# Any setting can also be given on the command line (useful with -y):
+#   --mode native|docker   --prefix DIR   --data-dir DIR   --host ADDR   --port N
+#   --music-root DIR       --navidrome install|existing|none
+#   --navidrome-port N     --navidrome-url URL   --navidrome-data DIR
+#   --quality flac|mp3-320|mp3-128   --match-score 0.55
+#   --cli-name NAME (or "none")      --cli-dir DIR
+#   --expose none|tailscale|cloudflare|nginx   --public-url URL   --domain NAME
+#   --build-apk yes|no
+#   --docker  (= --mode docker)      --no-navidrome (= --navidrome existing)
+#   --no-cli  (= --cli-name none)    --no-service (files only, don't start)
 #
-# Everything is documented step by step in docs/SETUP.md.
+# Settings are saved in /etc/ripstream/setup.conf (mode 600).
+# Step-by-step guide: docs/SETUP.md
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-PREFIX=/opt/ripstream
 ETC=/etc/ripstream
-STATE=/var/lib/ripstream
-MUSIC_ROOT=/var/lib/navidrome/music
-ND_DATA=/var/lib/navidrome/data
-HOST=127.0.0.1
-PORT=5050
-MODE=native
-WITH_NAVIDROME=1
-WITH_SERVICE=1
-WITH_CLI=1
-CLI_NAME=""
-CLI_DIR=/usr/local/bin
-YES=0
+CONF="$ETC/setup.conf"
 
-c_b=$'\033[1m'; c_g=$'\033[32m'; c_y=$'\033[33m'; c_r=$'\033[31m'; c_0=$'\033[0m'
-step() { printf '\n%s==> %s%s\n' "$c_b" "$*" "$c_0"; }
-ok()   { printf '%s  ok%s %s\n' "$c_g" "$c_0" "$*"; }
-warn() { printf '%s  !%s  %s\n' "$c_y" "$c_0" "$*"; }
-die()  { printf '%serror:%s %s\n' "$c_r" "$c_0" "$*" >&2; exit 1; }
-ask()  { # ask VAR "question" default
-  local __v=$1 q=$2 d=${3:-} a
-  if [ "$YES" = 1 ] || [ ! -t 0 ]; then printf -v "$__v" '%s' "$d"; return; fi
-  read -r -p "  $q${d:+ [$d]}: " a || true
-  printf -v "$__v" '%s' "${a:-$d}"
+# ------------------------------------------------------------------ look & feel
+if [ -t 1 ]; then
+  B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; C=$'\033[36m'; N=$'\033[0m'
+else B=; D=; G=; Y=; R=; C=; N=; fi
+step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
+ok()   { printf '%s  ✓%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s  !%s %s\n' "$Y" "$N" "$*"; }
+die()  { printf '%serror:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+hint() { printf '%s    %s%s\n' "$D" "$*" "$N"; }
+section() { printf '\n%s── %s %s%s\n' "$C$B" "$1" "$(printf '─%.0s' $(seq 1 $((50 - ${#1}))))" "$N"; }
+
+INTERACTIVE=1
+[ -t 0 ] || INTERACTIVE=0
+
+# ------------------------------------------------------------------ settings
+# Defaults. Saved values (setup.conf) and command-line flags override them.
+S_MODE=native
+S_PREFIX=/opt/ripstream
+S_DATA_DIR=/var/lib/ripstream
+S_HOST=127.0.0.1
+S_PORT=5050
+S_MUSIC_ROOT=/var/lib/navidrome/music
+S_ND_MODE=install
+S_ND_PORT=4533
+S_ND_URL=http://127.0.0.1:4533
+S_ND_DATA=/var/lib/navidrome/data
+S_QUALITY=flac
+S_MATCH=0.55
+S_SPOTIFY_ID=
+S_SPOTIFY_SECRET=
+S_CLI_NAME=rip-stream
+S_CLI_DIR=/usr/local/bin
+S_EXPOSE=none
+S_DOMAIN=
+S_CF_TOKEN=
+S_PUBLIC_URL=
+S_BUILD_APK=no
+SETTINGS=(MODE PREFIX DATA_DIR HOST PORT MUSIC_ROOT ND_MODE ND_PORT ND_URL ND_DATA QUALITY MATCH
+          SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
+
+load_settings() {
+  [ -r "$CONF" ] || return 1
+  local line k v
+  while IFS= read -r line; do
+    [[ "$line" =~ ^S_([A-Z_]+)=(.*)$ ]] || continue
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    v=${v#\'}; v=${v%\'}; v=${v//\'\\\'\'/\'}
+    [[ " ${SETTINGS[*]} " == *" $k "* ]] && printf -v "S_$k" '%s' "$v"
+  done < "$CONF"
+  return 0
 }
+save_settings() {
+  mkdir -p "$ETC"; local k v
+  umask 077
+  { echo "# Rip Stream settings, written by scripts/setup.sh. Edit with: sudo ./scripts/setup.sh --settings"
+    for k in "${SETTINGS[@]}"; do v="S_$k"; v=${!v}; printf "S_%s='%s'\n" "$k" "${v//\'/\'\\\'\'}"; done
+  } > "$CONF"
+  umask 022
+}
+
+# ------------------------------------------------------------------ prompts
+# ask VAR "Question" [validator]   (default = current value of VAR)
+ask() {
+  local __v=$1 q=$2 check=${3:-} cur a err
+  cur=${!__v}
+  while :; do
+    read -r -p "  $q ${D}[${cur:-empty}]${N}: " a || a=""
+    a=${a:-$cur}
+    [ "$a" = "-" ] && a=""        # "-" clears a value
+    if [ -n "$check" ] && ! err=$($check "$a"); then printf '%s    %s%s\n' "$R" "$err" "$N"; continue; fi
+    printf -v "$__v" '%s' "$a"; return
+  done
+}
+# ask_secret VAR "Question": hidden input, Enter keeps the current value
 ask_secret() {
-  local __v=$1 q=$2 a
-  if [ "$YES" = 1 ] || [ ! -t 0 ]; then printf -v "$__v" ''; return; fi
-  read -r -s -p "  $q (empty = skip): " a || true; echo
-  printf -v "$__v" '%s' "$a"
+  local __v=$1 q=$2 a state="not set"
+  [ -n "${!__v}" ] && state="set, Enter keeps it, - clears"
+  read -r -s -p "  $q ${D}[$state]${N}: " a || a=""; echo
+  [ "$a" = "-" ] && { printf -v "$__v" ''; return; }
+  [ -n "$a" ] && printf -v "$__v" '%s' "$a"
+  return 0
+}
+# choose VAR "Question" value1 "description1" value2 "description2" ...
+choose() {
+  local __v=$1 q=$2; shift 2
+  local -a vals=() descs=(); local i=1 a cur=${!__v} def=1
+  while [ $# -gt 0 ]; do vals+=("$1"); descs+=("$2"); shift 2; done
+  echo "  $q"
+  for i in "${!vals[@]}"; do
+    local mark=" "; [ "${vals[$i]}" = "$cur" ] && { mark="•"; def=$((i+1)); }
+    printf '   %s %s%d)%s %-10s %s%s%s\n' "$mark" "$B" $((i+1)) "$N" "${vals[$i]}" "$D" "${descs[$i]}" "$N"
+  done
+  while :; do
+    read -r -p "  Choice ${D}[$def]${N}: " a || a=""
+    a=${a:-$def}
+    if [[ "$a" =~ ^[0-9]+$ ]] && [ "$a" -ge 1 ] && [ "$a" -le ${#vals[@]} ]; then
+      printf -v "$__v" '%s' "${vals[$((a-1))]}"; return; fi
+    for i in "${!vals[@]}"; do [ "$a" = "${vals[$i]}" ] && { printf -v "$__v" '%s' "$a"; return; }; done
+    printf '%s    pick 1-%d%s\n' "$R" ${#vals[@]} "$N"
+  done
+}
+yesno() { # yesno VAR "Question"  (VAR holds yes/no)
+  choose "$1" "$2" yes "" no ""
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --docker) MODE=docker ;;
-    --no-navidrome) WITH_NAVIDROME=0 ;;
-    --no-service) WITH_SERVICE=0 ;;
-    --music-root) MUSIC_ROOT=$2; shift ;;
-    --navidrome-data) ND_DATA=$2; shift ;;
-    --host) HOST=$2; shift ;;
-    --port) PORT=$2; shift ;;
-    --cli-name) CLI_NAME=$2; shift ;;
-    --cli-dir) CLI_DIR=$2; shift ;;
-    --no-cli) WITH_CLI=0 ;;
-    -y|--yes) YES=1 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
-    *) die "unknown option $1 (see --help)" ;;
+# ------------------------------------------------------------------ validators
+v_path()  { [[ "$1" = /* ]] || { echo "must be an absolute path (start with /)"; return 1; }; }
+v_port()  { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || { echo "a number 1-65535"; return 1; }
+            if port_busy "$1" && ! port_ours "$1"; then echo "port $1 is already used by another program"; return 1; fi; }
+v_host()  { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || "$1" = "::" || "$1" = "::1" ]] || { echo "an IP address, e.g. 127.0.0.1 or 0.0.0.0"; return 1; }; }
+v_url()   { [ -z "$1" ] || [[ "$1" =~ ^https?://[^[:space:]]+$ ]] || { echo "must start with http:// or https://"; return 1; }; }
+v_score() { [[ "$1" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || { echo "a number between 0 and 1, e.g. 0.55"; return 1; }; }
+v_cli()   { [ "$1" = none ] && return 0
+            [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "letters, digits, . _ - only"; return 1; }
+            local e; e=$(command -v "$1" 2>/dev/null || true)
+            if [ "$1" != install ] && [ -n "$e" ] && ! grep -qs RIPSTREAM_CLI_NAME "$e"; then
+              echo "'$1' is already a command ($e): pick another name"; return 1; fi; }
+v_domain(){ [ -z "$1" ] || [[ "$1" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo "a domain like rip.example.com"; return 1; }; }
+
+port_busy() { command -v ss >/dev/null && ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+port_ours() { # the port belongs to a previous Rip Stream / Navidrome install
+  [ "$1" = "$(sed -n "s/^S_PORT='\(.*\)'/\1/p" "$CONF" 2>/dev/null)" ] || \
+  [ "$1" = "$(sed -n "s/^S_ND_PORT='\(.*\)'/\1/p" "$CONF" 2>/dev/null)" ]; }
+
+# ------------------------------------------------------------------ derived values
+quality_num() { case "$S_QUALITY" in flac) echo 2 ;; mp3-320) echo 1 ;; *) echo 0 ;; esac; }
+default_public_url() {
+  case "$S_EXPOSE" in
+    tailscale) local ip; ip=$(tailscale ip -4 2>/dev/null | head -1)
+               if [ "$S_HOST" = 127.0.0.1 ]; then echo "https://$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -1)"
+               else echo "http://${ip:-100.x.y.z}:$S_PORT"; fi ;;
+    cloudflare|nginx) [ -n "$S_DOMAIN" ] && echo "https://$S_DOMAIN" ;;
+    *) echo "http://$(hostname -I 2>/dev/null | awk '{print $1}'):$S_PORT" ;;
   esac
-  shift
-done
+}
 
-[ "$(id -u)" = 0 ] || die "run as root (sudo $0)"
+# ------------------------------------------------------------------ wizard
+wizard() {
+  printf '\n%sRip Stream setup%s\n' "$B" "$N"
+  hint "Press Enter to keep the value in [brackets]. Type - to clear a value."
+  hint "You'll see a summary of everything before anything is installed."
 
-# ---------------------------------------------------------------- packages
+  section "1. Install type"
+  choose S_MODE "How do you want to run it?" \
+    native "systemd service + Python venv (recommended)" \
+    docker "everything in Docker containers"
+
+  section "2. Folders & network"
+  if [ "$S_MODE" = native ]; then
+    ask S_PREFIX "Install folder (program files)" v_path
+    ask S_DATA_DIR "Data folder (job history, download database)" v_path
+  else
+    [ "$S_DATA_DIR" = /var/lib/ripstream ] && S_DATA_DIR="$REPO/data/ripstream"
+    ask S_DATA_DIR "Data folder for the containers" v_path
+  fi
+  hint "127.0.0.1 = only this machine (safe; use a tunnel/proxy/Tailscale Serve in front)"
+  hint "0.0.0.0   = every network interface (then firewall it)"
+  ask S_HOST "Listen address" v_host
+  ask S_PORT "Port" v_port
+
+  section "3. Navidrome (music server)"
+  choose S_ND_MODE "Navidrome:" \
+    install  "install it for me (Docker)" \
+    existing "I already run Navidrome" \
+    none     "skip, I'll set it up later"
+  ask S_MUSIC_ROOT "Music folder (Rip Stream writes into <folder>/FLAC)" v_path
+  if [ "$S_ND_MODE" = install ]; then
+    ask S_ND_PORT "Navidrome port" v_port
+    ask S_ND_DATA "Navidrome data folder" v_path
+    if [ "$S_MODE" = docker ]; then S_ND_URL="http://navidrome:4533"; else S_ND_URL="http://127.0.0.1:$S_ND_PORT"; fi
+  else
+    [ "$S_MODE" = docker ] && [[ "$S_ND_URL" == *127.0.0.1* ]] && S_ND_URL=${S_ND_URL/127.0.0.1/host.docker.internal}
+    ask S_ND_URL "Navidrome address (as seen from this server)" v_url
+    ask S_ND_DATA "Navidrome data folder (contains navidrome.db, - if unknown)"
+  fi
+
+  section "4. Downloads"
+  hint "Each user picks where to download from in the app or CLI: Deezer, Qobuz, Tidal,"
+  hint "YouTube or SoundCloud (docs/SOURCES.md). This quality applies to Deezer."
+  choose S_QUALITY "Deezer audio quality:" \
+    flac    "lossless FLAC (needs Deezer Premium/HiFi)" \
+    mp3-320 "MP3 320 kbps" \
+    mp3-128 "MP3 128 kbps (free accounts)"
+  hint "How close a title must be to accept a match: higher = fewer wrong songs, more 'missing'"
+  ask S_MATCH "Match strictness (0-1)" v_score
+
+  section "5. Spotify API keys (optional)"
+  hint "Free at https://developer.spotify.com/dashboard → Create app. Without them"
+  hint "Spotify links still work, but big playlists and artists are slower."
+  ask S_SPOTIFY_ID "Client ID"
+  [ -n "$S_SPOTIFY_ID" ] && ask_secret S_SPOTIFY_SECRET "Client secret"
+
+  section "6. Terminal command"
+  hint "Rip from the terminal: <name> <link>. Examples: rip-stream, rip, music."
+  hint "'install' works too (normal install usage still goes to coreutils). 'none' = skip."
+  ask S_CLI_NAME "Command name" v_cli
+  [ "$S_CLI_NAME" != none ] && ask S_CLI_DIR "Put it in" v_path
+
+  section "7. Reaching it from your phone"
+  choose S_EXPOSE "How will your phone connect?" \
+    none       "same network / I'll do it myself (docs/EXPOSE.md)" \
+    tailscale  "Tailscale (private, nothing on the internet)" \
+    cloudflare "Cloudflare Tunnel (public HTTPS, no open port)" \
+    nginx      "nginx + Let's Encrypt (public IP, ports 80/443)"
+  case "$S_EXPOSE" in
+    cloudflare)
+      hint "Create the tunnel: Cloudflare → Zero Trust → Networks → Tunnels → Create → Cloudflared."
+      hint "Copy the token from the install command (the long string after --token)."
+      ask_secret S_CF_TOKEN "Tunnel token"
+      ask S_DOMAIN "Public hostname you'll give it (e.g. rip.example.com)" v_domain ;;
+    nginx)
+      ask S_DOMAIN "Domain pointing to this server (e.g. rip.example.com)" v_domain ;;
+  esac
+  [ -z "$S_PUBLIC_URL" ] && S_PUBLIC_URL=$(default_public_url)
+  ask S_PUBLIC_URL "Address the app will use" v_url
+
+  section "8. Android app"
+  hint "Builds the APK (downloads JDK/Android SDK parts if missing, ~1 GB) and serves it"
+  hint "at <address>/download/rip-stream.apk. You can also do it later: scripts/build-apk.sh"
+  yesno S_BUILD_APK "Build the Android app now?"
+}
+
+# ------------------------------------------------------------------ settings menu
+show_settings() {
+  local sec; sec() { [ -n "$1" ] && echo "set" || echo "${D}not set${N}"; }
+  printf '\n%sSettings%s %s(saved in %s)%s\n' "$B" "$N" "$D" "$CONF" "$N"
+  local i=0
+  row() { i=$((i+1)); printf '  %s%2d%s  %-24s %s\n' "$B" "$i" "$N" "$1" "$2"; }
+  row "Install type"        "$S_MODE"
+  if [ "$S_MODE" = native ]; then row "Install folder" "$S_PREFIX"; else row "Install folder" "${D}(docker: $REPO)${N}"; fi
+  row "Data folder"         "$S_DATA_DIR"
+  row "Listen address"      "$S_HOST"
+  row "Port"                "$S_PORT"
+  row "Music folder"        "$S_MUSIC_ROOT  ${D}→ FLAC/${N}"
+  row "Navidrome"           "$S_ND_MODE"
+  row "Navidrome port"      "$([ "$S_ND_MODE" = install ] && echo "$S_ND_PORT" || echo "${D}–${N}")"
+  row "Navidrome address"   "$S_ND_URL"
+  row "Navidrome data"      "${S_ND_DATA:-${D}–${N}}"
+  row "Audio quality"       "$S_QUALITY"
+  row "Match strictness"    "$S_MATCH"
+  row "Spotify client ID"   "${S_SPOTIFY_ID:-${D}not set${N}}"
+  row "Spotify secret"      "$(sec "$S_SPOTIFY_SECRET")"
+  row "Command name"        "$S_CLI_NAME"
+  row "Command folder"      "$S_CLI_DIR"
+  row "Phone access"        "$S_EXPOSE"
+  row "Domain"              "${S_DOMAIN:-${D}–${N}}"
+  row "Cloudflare token"    "$(sec "$S_CF_TOKEN")"
+  row "App address"         "${S_PUBLIC_URL:-${D}–${N}}"
+  row "Build Android app"   "$S_BUILD_APK"
+}
+edit_setting() {
+  local auto_url; auto_url=$(default_public_url)   # was the app address still automatic?
+  case "$1" in
+    1)  choose S_MODE "Install type:" native "systemd + venv" docker "Docker containers" ;;
+    2)  [ "$S_MODE" = native ] && ask S_PREFIX "Install folder" v_path || warn "docker mode installs from the repo folder" ;;
+    3)  ask S_DATA_DIR "Data folder" v_path ;;
+    4)  ask S_HOST "Listen address (127.0.0.1 or 0.0.0.0)" v_host ;;
+    5)  ask S_PORT "Port" v_port ;;
+    6)  ask S_MUSIC_ROOT "Music folder" v_path ;;
+    7)  choose S_ND_MODE "Navidrome:" install "install it (Docker)" existing "I already run one" none "skip" ;;
+    8)  ask S_ND_PORT "Navidrome port" v_port
+        [ "$S_ND_MODE" = install ] && [ "$S_MODE" = native ] && S_ND_URL="http://127.0.0.1:$S_ND_PORT" ;;
+    9)  ask S_ND_URL "Navidrome address (from the server)" v_url ;;
+    10) ask S_ND_DATA "Navidrome data folder" ;;
+    11) choose S_QUALITY "Audio quality:" flac "FLAC" mp3-320 "MP3 320" mp3-128 "MP3 128" ;;
+    12) ask S_MATCH "Match strictness (0-1)" v_score ;;
+    13) ask S_SPOTIFY_ID "Spotify client ID" ;;
+    14) ask_secret S_SPOTIFY_SECRET "Spotify client secret" ;;
+    15) ask S_CLI_NAME "Command name (none = no command)" v_cli ;;
+    16) ask S_CLI_DIR "Command folder" v_path ;;
+    17) choose S_EXPOSE "Phone access:" none "do it myself" tailscale "Tailscale" cloudflare "Cloudflare Tunnel" nginx "nginx + Let's Encrypt" ;;
+    18) ask S_DOMAIN "Domain" v_domain ;;
+    19) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
+    20) ask S_PUBLIC_URL "Address the app will use" v_url ;;
+    21) yesno S_BUILD_APK "Build the Android app?" ;;
+    *)  warn "no setting $1" ;;
+  esac
+  # keep an automatic app address in sync with port / access / domain changes
+  if [ "$1" != 20 ] && [ "$S_PUBLIC_URL" = "$auto_url" ]; then S_PUBLIC_URL=$(default_public_url); fi
+  return 0
+}
+menu() {
+  local a
+  while :; do
+    show_settings
+    printf '\n  %s[number]%s change   %s[Enter]%s install / apply   %sw%s wizard   %ss%s save & quit   %sq%s quit\n' \
+      "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N"
+    read -r -p "  > " a || a=q
+    case "$a" in
+      "") return 0 ;;
+      w)  wizard ;;
+      s)  save_settings; ok "saved to $CONF"; exit 0 ;;
+      q)  echo "  nothing changed."; exit 0 ;;
+      *[!0-9]*) warn "type a number, Enter, w, s or q" ;;
+      *)  edit_setting "$a" ;;
+    esac
+  done
+}
+
+# ------------------------------------------------------------------ system helpers
 detect_os() {
   if [ -e /etc/NIXOS ]; then echo nixos
   elif command -v apt-get >/dev/null; then echo apt
@@ -89,15 +340,15 @@ detect_os() {
 OS=$(detect_os)
 
 install_pkgs() {
-  step "Installing system packages ($OS)"
+  step "System packages ($OS)"
   case "$OS" in
     apt)    export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y -qq python3 python3-venv python3-pip ffmpeg sqlite3 curl ca-certificates >/dev/null ;;
-    dnf)    dnf install -y -q python3 python3-pip ffmpeg-free sqlite curl ;;
-    pacman) pacman -Sy --noconfirm --needed python python-pip ffmpeg sqlite curl >/dev/null ;;
+            apt-get install -y -qq python3 python3-venv python3-pip ffmpeg sqlite3 curl ca-certificates iproute2 >/dev/null ;;
+    dnf)    dnf install -y -q python3 python3-pip ffmpeg-free sqlite curl iproute ;;
+    pacman) pacman -Sy --noconfirm --needed python python-pip ffmpeg sqlite curl iproute2 >/dev/null ;;
     nixos)  for b in python3 ffmpeg curl; do command -v $b >/dev/null || \
-              warn "$b missing: add it to environment.systemPackages (see docs/SETUP.md#nixos)"; done ;;
+              warn "$b missing: run inside nix-shell -p python3 ffmpeg (docs/SETUP.md#nixos)"; done ;;
     *)      warn "unknown distro: make sure python3 (with venv), ffmpeg and curl are installed" ;;
   esac
   command -v python3 >/dev/null || die "python3 is required"
@@ -106,168 +357,345 @@ install_pkgs() {
 
 need_docker() {
   command -v docker >/dev/null && return
-  [ "$OS" = nixos ] && die "enable docker: virtualisation.docker.enable = true; then nixos-rebuild switch"
+  [ "$OS" = nixos ] && die "enable Docker first: virtualisation.docker.enable = true; then nixos-rebuild switch"
   step "Installing Docker (get.docker.com)"
   curl -fsSL https://get.docker.com | sh
   systemctl enable --now docker
 }
 
-# ---------------------------------------------------------------- CLI
-# install_cli <python> <music dir> <server url>
-install_cli() {
-  [ "$WITH_CLI" = 1 ] || return 0
-  local py=$1 music=$2 url=$3 cur
-  step "Terminal command"
-  # Name chosen before? keep it as the default
-  cur=$(cat "$ETC/cli-name" 2>/dev/null || true)
-  [ -z "$CLI_NAME" ] && ask CLI_NAME "Name of the command (rip-stream, rip, music, install…)" "${cur:-rip-stream}"
-  CLI_NAME=${CLI_NAME:-rip-stream}
-  [[ "$CLI_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid command name: $CLI_NAME"
+wait_http() { local _; for _ in $(seq 30); do curl -fsS -m 2 "$1" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
-  local target="$CLI_DIR/$CLI_NAME" existing
-  existing=$(command -v "$CLI_NAME" 2>/dev/null || true)
-  if [ "$CLI_NAME" = install ]; then
-    warn "'install <music link>' will rip; every other use goes to the real coreutils install"
-  elif [ -n "$existing" ] && [ "$existing" != "$target" ] && ! grep -qs RIPSTREAM_CLI_NAME "$existing"; then
-    die "'$CLI_NAME' is already a command ($existing). Pick another name with --cli-name."
-  fi
-
-  mkdir -p "$CLI_DIR" "$ETC"
-  install -m 755 "$REPO/server/install" "$PREFIX/server/ripstream-cli"
-  # Remove the wrapper of a previously chosen name
-  if [ -n "$cur" ] && [ "$cur" != "$CLI_NAME" ] && grep -qs RIPSTREAM_CLI_NAME "$CLI_DIR/$cur"; then
-    rm -f "$CLI_DIR/$cur"; ok "removed old command '$cur'"
-  fi
-  cat > "$target" <<WRAP
-#!/bin/sh
-# Rip Stream terminal command (generated by scripts/setup.sh, docs/CLI.md)
-export RIPSTREAM_CLI_NAME="$CLI_NAME"
-export MUSIC_DIR="\${MUSIC_DIR:-$music}"
-export RIPSTREAM_URL="\${RIPSTREAM_URL:-$url}"
-exec "$py" "$PREFIX/server/ripstream-cli" "\$@"
-WRAP
-  chmod 755 "$target"
-  echo "$CLI_NAME" > "$ETC/cli-name"
-  if [ "$CLI_NAME" = install ]; then ok "install <music link>   (config: ~/.config/streamrip-cli.json, docs/CLI.md)"
-  else ok "$CLI_NAME <link or \"Artist - Title\">   (config: ~/.config/streamrip-cli.json, docs/CLI.md)"; fi
-  case ":$PATH:" in *":$CLI_DIR:"*) ;; *) warn "$CLI_DIR is not in your PATH: add it, or use --cli-dir" ;; esac
+# ------------------------------------------------------------------ install steps
+write_env() { # native: /etc/ripstream/ripstream.env from the settings
+  umask 077
+  cat > "$ETC/ripstream.env" <<EOF
+# Generated by scripts/setup.sh from $CONF.
+# Change settings with: sudo ./scripts/setup.sh --settings  (manual edits are overwritten)
+SPOTIFY_CLIENT_ID=$S_SPOTIFY_ID
+SPOTIFY_CLIENT_SECRET=$S_SPOTIFY_SECRET
+NAVIDROME_URL=$S_ND_URL
+MUSIC_DIR=$S_MUSIC_ROOT/FLAC
+NAVIDROME_DB=${S_ND_DATA:+$S_ND_DATA/navidrome.db}
+STREAMRIP_CONFIG=$ETC/streamrip.toml
+RIPSTREAM_VENV_BIN=$S_PREFIX/venv/bin
+JOBS_FILE=$S_DATA_DIR/jobs.json
+SESSION_CONFIG_DIR=/run/ripstream/sessions
+APK_PATH=$S_PREFIX/dist/rip-stream.apk
+DEEZER_QUALITY=$(quality_num)
+MIN_MATCH_SCORE=$S_MATCH
+RIPSTREAM_HOST=$S_HOST
+RIPSTREAM_PORT=$S_PORT
+EOF
+  umask 022
+  ok "$ETC/ripstream.env"
 }
 
-# ---------------------------------------------------------------- docker mode
-if [ "$MODE" = docker ]; then
-  need_docker
-  cd "$REPO"
-  step "Configuring docker compose"
-  if [ ! -f .env ]; then
-    cp .env.example .env
-    ask SID "Spotify client ID (optional, see docs/SETUP.md#spotify)" ""
-    if [ -n "$SID" ]; then
-      ask_secret SSEC "Spotify client secret"
-      sed -i "s#^SPOTIFY_CLIENT_ID=.*#SPOTIFY_CLIENT_ID=$SID#; s#^SPOTIFY_CLIENT_SECRET=.*#SPOTIFY_CLIENT_SECRET=$SSEC#" .env
-    fi
-    chmod 600 .env
+write_streamrip_conf() {
+  local f=$ETC/streamrip.toml
+  [ -f "$f" ] || cp "$REPO/server/config/streamrip.example.toml" "$f"
+  sed -i -e "s#^folder = .*#folder = \"$S_MUSIC_ROOT/FLAC\"#" \
+         -e "s#^downloads_path = .*#downloads_path = \"$S_DATA_DIR/downloads.db\"#" \
+         -e "s#^failed_downloads_path = .*#failed_downloads_path = \"$S_DATA_DIR/failed_downloads.db\"#" \
+         -e "s#^video_downloads_folder = .*#video_downloads_folder = \"$S_DATA_DIR/videos\"#" "$f"
+  ok "$f ${D}(no ARL inside: each user sends their own)${N}"
+}
+
+install_navidrome_docker() { # native mode only
+  if docker ps -a --format '{{.Names}}' | grep -qx navidrome; then
+    local cur; cur=$(docker port navidrome 4533/tcp 2>/dev/null | head -1 | sed 's/.*://')
+    if [ "$cur" = "$S_ND_PORT" ]; then ok "Navidrome container already running on $S_ND_PORT"; return; fi
+    docker rm -f navidrome >/dev/null
   fi
-  mkdir -p music/FLAC data/navidrome data/ripstream
-  chown -R "$(sed -n 's/^PUID=//p' .env):$(sed -n 's/^PGID=//p' .env)" music data/navidrome
-  step "Starting containers"
-  docker compose up -d --build
-  ok "Navidrome  http://$(hostname -I 2>/dev/null | awk '{print $1}'):4533  (open it once to create the admin user)"
-  ok "Rip Stream http://$(hostname -I 2>/dev/null | awk '{print $1}'):5050"
-  mkdir -p "$PREFIX/server"
-  install_cli "$(command -v python3 || echo /usr/bin/python3)" "$REPO/music/FLAC" "http://127.0.0.1:5050"
-  echo; echo "Next: docs/SETUP.md step 5 (Deezer ARL) and docs/ANDROID.md."
-  exit 0
-fi
+  mkdir -p "$S_ND_DATA" "$S_MUSIC_ROOT/FLAC"
+  chown -R 1000:1000 "$S_ND_DATA"
+  chown 1000:1000 "$S_MUSIC_ROOT" "$S_MUSIC_ROOT/FLAC"
+  docker run -d --name navidrome --restart unless-stopped --user 1000:1000 \
+    -p "$S_HOST:$S_ND_PORT:4533" -e ND_SCANSCHEDULE='@every 5m' \
+    -v "$S_ND_DATA:/data" -v "$S_MUSIC_ROOT:/music:ro" deluan/navidrome:latest >/dev/null
+  ok "Navidrome on http://$S_HOST:$S_ND_PORT"
+}
 
-# ---------------------------------------------------------------- native mode
-install_pkgs
+install_native() {
+  install_pkgs
 
-step "Copying the server to $PREFIX"
-mkdir -p "$PREFIX/server" "$PREFIX/dist" "$ETC" "$STATE"
-cp -r "$REPO/server/app.py" "$REPO/server/static" "$PREFIX/server/"
-ok "$PREFIX/server"
+  step "Program files ($S_PREFIX)"
+  mkdir -p "$S_PREFIX/server" "$S_PREFIX/dist" "$ETC" "$S_DATA_DIR" "$S_MUSIC_ROOT/FLAC"
+  cp -r "$REPO/server/app.py" "$REPO/server/static" "$S_PREFIX/server/"
+  [ -x "$S_PREFIX/venv/bin/python" ] || python3 -m venv "$S_PREFIX/venv"
+  "$S_PREFIX/venv/bin/pip" install -q --upgrade pip
+  "$S_PREFIX/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"
+  ok "streamrip $("$S_PREFIX/venv/bin/pip" show streamrip | sed -n 's/^Version: //p'), yt-dlp $("$S_PREFIX/venv/bin/yt-dlp" --version)"
 
-step "Python virtualenv ($PREFIX/venv)"
-[ -x "$PREFIX/venv/bin/python" ] || python3 -m venv "$PREFIX/venv"
-"$PREFIX/venv/bin/pip" install -q --upgrade pip
-"$PREFIX/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"
-ok "streamrip $("$PREFIX/venv/bin/pip" show streamrip | sed -n 's/^Version: //p'), yt-dlp $("$PREFIX/venv/bin/yt-dlp" --version)"
+  step "Configuration ($ETC)"
+  write_env
+  write_streamrip_conf
 
-step "Configuration ($ETC)"
-ask MUSIC_ROOT "Navidrome music folder" "$MUSIC_ROOT"
-ask ND_DATA "Navidrome data folder (contains navidrome.db)" "$ND_DATA"
-mkdir -p "$MUSIC_ROOT/FLAC"
-if [ ! -f "$ETC/ripstream.env" ]; then
-  ask SID "Spotify client ID (optional, see docs/SETUP.md#spotify)" ""
-  SSEC=""; [ -n "$SID" ] && ask_secret SSEC "Spotify client secret"
-  sed -e "s#^SPOTIFY_CLIENT_ID=.*#SPOTIFY_CLIENT_ID=$SID#" \
-      -e "s#^SPOTIFY_CLIENT_SECRET=.*#SPOTIFY_CLIENT_SECRET=$SSEC#" \
-      -e "s#^MUSIC_DIR=.*#MUSIC_DIR=$MUSIC_ROOT/FLAC#" \
-      -e "s#^NAVIDROME_DB=.*#NAVIDROME_DB=$ND_DATA/navidrome.db#" \
-      -e "s#^STREAMRIP_CONFIG=.*#STREAMRIP_CONFIG=$ETC/streamrip.toml#" \
-      -e "s#^RIPSTREAM_VENV_BIN=.*#RIPSTREAM_VENV_BIN=$PREFIX/venv/bin#" \
-      -e "s#^JOBS_FILE=.*#JOBS_FILE=$STATE/jobs.json#" \
-      -e "s#^APK_PATH=.*#APK_PATH=$PREFIX/dist/rip-stream.apk#" \
-      -e "s#^RIPSTREAM_HOST=.*#RIPSTREAM_HOST=$HOST#" \
-      -e "s#^RIPSTREAM_PORT=.*#RIPSTREAM_PORT=$PORT#" \
-      "$REPO/server/.env.example" > "$ETC/ripstream.env"
-  chmod 600 "$ETC/ripstream.env"
-  ok "wrote $ETC/ripstream.env"
-else
-  ok "kept existing $ETC/ripstream.env"
-fi
-if [ ! -f "$ETC/streamrip.toml" ]; then
-  sed -e "s#^folder = .*#folder = \"$MUSIC_ROOT/FLAC\"#" \
-      -e "s#^downloads_path = .*#downloads_path = \"$STATE/downloads.db\"#" \
-      -e "s#^failed_downloads_path = .*#failed_downloads_path = \"$STATE/failed_downloads.db\"#" \
-      -e "s#^video_downloads_folder = .*#video_downloads_folder = \"$STATE/videos\"#" \
-      "$REPO/server/config/streamrip.example.toml" > "$ETC/streamrip.toml"
-  ok "wrote $ETC/streamrip.toml (no ARL inside: every user sends their own)"
-else
-  ok "kept existing $ETC/streamrip.toml"
-fi
+  if [ "$S_ND_MODE" = install ]; then
+    step "Navidrome"
+    if [ "$OS" = nixos ]; then warn "NixOS: import deploy/nixos/navidrome.nix instead (docs/SETUP.md#nixos)"
+    else need_docker; install_navidrome_docker; fi
+  fi
 
-# ---------------------------------------------------------------- navidrome
-if [ "$WITH_NAVIDROME" = 1 ]; then
-  step "Navidrome"
-  if curl -fsS -m 3 "http://127.0.0.1:4533/rest/ping.view" >/dev/null 2>&1 \
-     || { command -v docker >/dev/null && docker ps --format '{{.Names}}' | grep -qx navidrome; }; then
-    ok "already running"
+  if [ "$WITH_SERVICE" = 1 ] && [ "$OS" != nixos ] && command -v systemctl >/dev/null; then
+    step "Service"
+    sed -e "s#/opt/ripstream#$S_PREFIX#g" -e "s#/etc/ripstream#$ETC#g" \
+      "$REPO/deploy/systemd/ripstream.service" > /etc/systemd/system/ripstream.service
+    systemctl daemon-reload
+    systemctl enable ripstream >/dev/null 2>&1
+    systemctl restart ripstream
+    if wait_http "http://127.0.0.1:$S_PORT/health" || wait_http "http://$S_HOST:$S_PORT/health"; then
+      ok "ripstream running on $S_HOST:$S_PORT"
+    else warn "not answering yet: journalctl -u ripstream -e"; fi
   elif [ "$OS" = nixos ]; then
-    warn "NixOS: import deploy/nixos/navidrome.nix instead (docs/SETUP.md#nixos)"
-  else
-    need_docker
-    mkdir -p "$ND_DATA"
-    chown -R 1000:1000 "$ND_DATA" "$MUSIC_ROOT"
-    docker run -d --name navidrome --restart unless-stopped --user 1000:1000 \
-      -p 127.0.0.1:4533:4533 -e ND_SCANSCHEDULE='@every 5m' \
-      -v "$ND_DATA:/data" -v "$MUSIC_ROOT:/music:ro" deluan/navidrome:latest >/dev/null
-    ok "started on http://127.0.0.1:4533 (open it once to create the admin user)"
+    warn "NixOS: import deploy/nixos/ripstream.nix (set the paths to $S_PREFIX), then nixos-rebuild switch"
   fi
+}
+
+install_docker() {
+  need_docker
+  step "Docker configuration ($REPO/.env)"
+  local profiles=""; [ "$S_ND_MODE" = install ] && profiles=navidrome
+  local nd_data=${S_ND_DATA:-$REPO/data/navidrome}
+  umask 077
+  cat > "$REPO/.env" <<EOF
+# Generated by scripts/setup.sh. Change with: sudo ./scripts/setup.sh --settings
+COMPOSE_PROFILES=$profiles
+BIND=$S_HOST
+RIPSTREAM_PORT=$S_PORT
+NAVIDROME_PORT=$S_ND_PORT
+NAVIDROME_URL=$S_ND_URL
+MUSIC_ROOT=$S_MUSIC_ROOT
+NAVIDROME_DATA=$nd_data
+DATA_DIR=$S_DATA_DIR
+PUID=1000
+PGID=1000
+DEEZER_QUALITY=$(quality_num)
+MIN_MATCH_SCORE=$S_MATCH
+SPOTIFY_CLIENT_ID=$S_SPOTIFY_ID
+SPOTIFY_CLIENT_SECRET=$S_SPOTIFY_SECRET
+EOF
+  umask 022
+  ok ".env"
+  mkdir -p "$S_MUSIC_ROOT/FLAC" "$S_DATA_DIR" "$nd_data"
+  [ "$S_ND_MODE" = install ] && chown -R 1000:1000 "$nd_data" && chown 1000:1000 "$S_MUSIC_ROOT" "$S_MUSIC_ROOT/FLAC"
+  step "Starting containers"
+  (cd "$REPO" && docker compose up -d --build --remove-orphans)
+  wait_http "http://127.0.0.1:$S_PORT/health" && ok "ripstream running on $S_HOST:$S_PORT" \
+    || warn "not answering yet: docker compose logs ripstream"
+  S_PREFIX_DOCKER=/opt/ripstream   # where the terminal command lives
+}
+
+install_cli() {
+  local old; old=$(cat "$ETC/cli-name" 2>/dev/null || true)
+  if [ -n "$old" ] && [ "$old" != "$S_CLI_NAME" ]; then
+    for d in "$S_CLI_DIR" /usr/local/bin; do
+      grep -qs RIPSTREAM_CLI_NAME "$d/$old" && rm -f "$d/$old" && ok "removed old command '$old'"
+    done
+  fi
+  if [ "$S_CLI_NAME" = none ]; then rm -f "$ETC/cli-name"; return; fi
+  step "Terminal command"
+  local prefix=$S_PREFIX py music="$S_MUSIC_ROOT/FLAC"
+  if [ "$S_MODE" = docker ]; then prefix=${S_PREFIX_DOCKER:-/opt/ripstream}; py=$(command -v python3 || echo /usr/bin/python3)
+  else py="$S_PREFIX/venv/bin/python"; fi
+  mkdir -p "$prefix/server" "$S_CLI_DIR"
+  install -m 755 "$REPO/server/install" "$prefix/server/ripstream-cli"
+  cat > "$S_CLI_DIR/$S_CLI_NAME" <<WRAP
+#!/bin/sh
+# Rip Stream terminal command (generated by scripts/setup.sh, docs/CLI.md)
+export RIPSTREAM_CLI_NAME="$S_CLI_NAME"
+export MUSIC_DIR="\${MUSIC_DIR:-$music}"
+export RIPSTREAM_URL="\${RIPSTREAM_URL:-http://127.0.0.1:$S_PORT}"
+exec "$py" "$prefix/server/ripstream-cli" "\$@"
+WRAP
+  chmod 755 "$S_CLI_DIR/$S_CLI_NAME"
+  echo "$S_CLI_NAME" > "$ETC/cli-name"
+  if [ "$S_CLI_NAME" = install ]; then ok "install <music link>  ${D}(other install usage → coreutils)${N}"
+  else ok "$S_CLI_NAME <link or \"Artist - Title\">"; fi
+  case ":$PATH:" in *":$S_CLI_DIR:"*) ;; *) warn "$S_CLI_DIR is not in your PATH" ;; esac
+  [ -f "$HOME/.config/streamrip-cli.json" ] || hint "first create ~/.config/streamrip-cli.json (docs/CLI.md)"
+}
+
+setup_expose() {
+  case "$S_EXPOSE" in
+    tailscale)
+      step "Tailscale"
+      if ! command -v tailscale >/dev/null; then
+        warn "Tailscale isn't installed: curl -fsSL https://tailscale.com/install.sh | sh && tailscale up"
+      elif [ "$S_HOST" = 127.0.0.1 ]; then
+        tailscale serve --bg --https=443 "http://127.0.0.1:$S_PORT" >/dev/null 2>&1 \
+          && ok "Tailscale Serve: https on your tailnet → 127.0.0.1:$S_PORT" \
+          || warn "tailscale serve failed (enable HTTPS in the Tailscale admin → DNS)"
+      else
+        ok "reachable on http://$(tailscale ip -4 | head -1):$S_PORT"
+        hint "allow port $S_PORT only on tailscale0 in your firewall (docs/EXPOSE.md)"
+      fi ;;
+    cloudflare)
+      step "Cloudflare Tunnel"
+      if [ -z "$S_CF_TOKEN" ]; then warn "no tunnel token set (setting 19)"; return; fi
+      need_docker
+      docker rm -f ripstream-cloudflared >/dev/null 2>&1 || true
+      docker run -d --name ripstream-cloudflared --restart unless-stopped --network host \
+        cloudflare/cloudflared:latest tunnel --no-autoupdate run --token "$S_CF_TOKEN" >/dev/null
+      ok "cloudflared running (container ripstream-cloudflared)"
+      hint "In the tunnel → Public Hostname → Add: ${S_DOMAIN:-rip.example.com} → HTTP → localhost:$S_PORT"
+      [ "$S_ND_MODE" = install ] && hint "For other music apps add e.g. music.<domain> → HTTP → localhost:$S_ND_PORT" ;;
+    nginx)
+      step "nginx + Let's Encrypt"
+      [ -n "$S_DOMAIN" ] || { warn "no domain set (setting 18)"; return; }
+      case "$OS" in
+        apt) apt-get install -y -qq nginx certbot python3-certbot-nginx >/dev/null ;;
+        dnf) dnf install -y -q nginx certbot python3-certbot-nginx ;;
+        pacman) pacman -S --noconfirm --needed nginx certbot certbot-nginx >/dev/null ;;
+        *) warn "install nginx and certbot yourself"; return ;;
+      esac
+      mkdir -p /etc/nginx/conf.d
+      cat > /etc/nginx/conf.d/ripstream.conf <<EOF
+# Generated by scripts/setup.sh
+limit_req_zone \$binary_remote_addr zone=riplogin:1m rate=10r/m;
+server {
+    listen 80;
+    server_name $S_DOMAIN;
+    location / {
+        proxy_pass http://127.0.0.1:$S_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 3600s;
+        proxy_buffering off;
+    }
+    location = /api/login {
+        limit_req zone=riplogin burst=5 nodelay;
+        proxy_pass http://127.0.0.1:$S_PORT/api/login;
+    }
+}
+EOF
+      nginx -t >/dev/null 2>&1 && systemctl enable --now nginx >/dev/null 2>&1 && systemctl reload nginx \
+        && ok "nginx: http://$S_DOMAIN → 127.0.0.1:$S_PORT" || { warn "nginx config test failed: nginx -t"; return; }
+      certbot --nginx -d "$S_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect >/dev/null 2>&1 \
+        && ok "HTTPS certificate for $S_DOMAIN" \
+        || warn "certbot failed: check that $S_DOMAIN points to this server and port 80 is open, then: certbot --nginx -d $S_DOMAIN" ;;
+  esac
+}
+
+build_apk() {
+  [ "$S_BUILD_APK" = yes ] || return 0
+  step "Android app"
+  local dest
+  if [ "$S_MODE" = docker ]; then dest="$S_DATA_DIR/rip-stream.apk"; else dest="$S_PREFIX/dist/rip-stream.apk"; fi
+  local owner=${SUDO_USER:-root}
+  # build as the normal user when run with sudo (Gradle caches, signing key in their home)
+  if [ "$owner" != root ]; then
+    sudo -u "$owner" "$REPO/scripts/build-apk.sh" --server "$S_PUBLIC_URL" --publish "/tmp/rip-stream-$$.apk" \
+      && install -m 644 "/tmp/rip-stream-$$.apk" "$dest" && rm -f "/tmp/rip-stream-$$.apk"
+  else
+    "$REPO/scripts/build-apk.sh" --server "$S_PUBLIC_URL" --publish "$dest"
+  fi && ok "download it on the phone: ${S_PUBLIC_URL%/}/download/rip-stream.apk" \
+     || warn "APK build failed: run scripts/build-apk.sh by hand (docs/ANDROID.md)"
+}
+
+uninstall() {
+  load_settings || true
+  step "Uninstalling Rip Stream"
+  systemctl disable --now ripstream >/dev/null 2>&1 && ok "service stopped" || true
+  rm -f /etc/systemd/system/ripstream.service; systemctl daemon-reload 2>/dev/null || true
+  [ -f "$REPO/.env" ] && (cd "$REPO" && docker compose down >/dev/null 2>&1) && ok "containers removed" || true
+  docker rm -f ripstream-cloudflared >/dev/null 2>&1 && ok "cloudflared removed" || true
+  local n; n=$(cat "$ETC/cli-name" 2>/dev/null || true)
+  [ -n "$n" ] && grep -qs RIPSTREAM_CLI_NAME "$S_CLI_DIR/$n" && rm -f "$S_CLI_DIR/$n" && ok "command '$n' removed"
+  rm -f "$ETC/cli-name" /etc/nginx/conf.d/ripstream.conf
+  rm -rf "$S_PREFIX" && ok "removed $S_PREFIX"
+  echo
+  hint "Kept: your music ($S_MUSIC_ROOT), settings ($ETC) and job history ($S_DATA_DIR)."
+  [ "$S_ND_MODE" = install ] && hint "Kept: Navidrome (container 'navidrome', data in $S_ND_DATA). Remove: docker rm -f navidrome"
+  hint "Delete them by hand if you don't need them any more."
+  exit 0
+}
+
+# ------------------------------------------------------------------ main
+ACTION=auto; YES=0; WITH_SERVICE=1
+load_settings && HAVE_SAVED=1 || HAVE_SAVED=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --settings) ACTION=menu ;;
+    --wizard) ACTION=wizard ;;
+    --uninstall) ACTION=uninstall ;;
+    -y|--yes) YES=1 ;;
+    --no-service) WITH_SERVICE=0 ;;
+    --docker) S_MODE=docker ;;
+    --no-navidrome) S_ND_MODE=existing ;;
+    --no-cli) S_CLI_NAME=none ;;
+    --mode) S_MODE=$2; shift ;;
+    --prefix) S_PREFIX=$2; shift ;;
+    --data-dir) S_DATA_DIR=$2; shift ;;
+    --host) S_HOST=$2; shift ;;
+    --port) S_PORT=$2; shift ;;
+    --music-root) S_MUSIC_ROOT=$2; shift ;;
+    --navidrome) S_ND_MODE=$2; shift ;;
+    --navidrome-port) S_ND_PORT=$2; S_ND_URL="http://127.0.0.1:$2"; shift ;;
+    --navidrome-url) S_ND_URL=$2; shift ;;
+    --navidrome-data) S_ND_DATA=$2; shift ;;
+    --quality) S_QUALITY=$2; shift ;;
+    --match-score) S_MATCH=$2; shift ;;
+    --cli-name) S_CLI_NAME=$2; shift ;;
+    --cli-dir) S_CLI_DIR=$2; shift ;;
+    --expose) S_EXPOSE=$2; shift ;;
+    --domain) S_DOMAIN=$2; shift ;;
+    --public-url) S_PUBLIC_URL=$2; shift ;;
+    --build-apk) S_BUILD_APK=$2; shift ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[ "$(id -u)" = 0 ] || die "run as root: sudo $0"
+[ "$ACTION" = uninstall ] && uninstall
+
+# validate values that may come from flags / saved file
+case "$S_MODE" in native|docker) ;; *) die "--mode must be native or docker" ;; esac
+case "$S_ND_MODE" in install|existing|none) ;; *) die "--navidrome must be install, existing or none" ;; esac
+case "$S_QUALITY" in flac|mp3-320|mp3-128) ;; *) die "--quality must be flac, mp3-320 or mp3-128" ;; esac
+case "$S_EXPOSE" in none|tailscale|cloudflare|nginx) ;; *) die "--expose must be none, tailscale, cloudflare or nginx" ;; esac
+
+if [ "$YES" = 1 ] || [ "$INTERACTIVE" = 0 ]; then
+  [ "$S_MODE" = docker ] && [ "$S_DATA_DIR" = /var/lib/ripstream ] && S_DATA_DIR="$REPO/data/ripstream"
+  [ "$S_MODE" = docker ] && [ "$S_ND_MODE" = install ] && S_ND_URL="http://navidrome:4533"
+  [ -z "$S_PUBLIC_URL" ] && S_PUBLIC_URL=$(default_public_url)
+  for f in v_path:S_PREFIX v_path:S_DATA_DIR v_host:S_HOST v_url:S_ND_URL v_score:S_MATCH v_cli:S_CLI_NAME; do
+    var=${f#*:}
+    msg=$(${f%%:*} "${!var}" 2>&1) || die "${var#S_}: $msg"
+  done
+else
+  case "$ACTION" in
+    wizard) wizard; menu ;;
+    menu)   menu ;;
+    auto)   if [ "$HAVE_SAVED" = 1 ]; then
+              printf '\n%sRip Stream setup%s: settings from your last install.\n' "$B" "$N"; menu
+            else wizard; menu; fi ;;
+  esac
 fi
 
-# ---------------------------------------------------------------- service
-if [ "$WITH_SERVICE" = 1 ] && [ "$OS" != nixos ] && command -v systemctl >/dev/null; then
-  step "systemd service"
-  install -m 644 "$REPO/deploy/systemd/ripstream.service" /etc/systemd/system/ripstream.service
-  systemctl daemon-reload
-  systemctl enable --now ripstream >/dev/null 2>&1
-  systemctl restart ripstream
-  for _ in $(seq 20); do curl -fsS -m 2 "http://127.0.0.1:$PORT/" >/dev/null 2>&1 && break; sleep 1; done
-  if curl -fsS -m 2 "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then ok "ripstream is up on $HOST:$PORT"
-  else warn "not answering yet: journalctl -u ripstream -e"; fi
-elif [ "$OS" = nixos ]; then
-  warn "NixOS: import deploy/nixos/ripstream.nix and run nixos-rebuild switch"
-fi
+save_settings
+if [ "$S_MODE" = docker ]; then install_docker; else install_native; fi
+install_cli
+setup_expose
+build_apk
 
-install_cli "$PREFIX/venv/bin/python" "$MUSIC_ROOT/FLAC" "http://127.0.0.1:$PORT"
-
+LAN=$(hostname -I 2>/dev/null | awk '{print $1}')
+printf '\n%s✓ Done.%s Settings saved in %s — change them any time: %ssudo %s --settings%s\n' "$G$B" "$N" "$CONF" "$B" "$0" "$N"
 cat <<EOF
 
-${c_b}Done.${c_0}
-  1. Open Navidrome once and create your admin user.
-  2. Get your Deezer ARL (docs/SETUP.md, step 5).
-  3. Make the server reachable from your phone (docs/EXPOSE.md:
-     Tailscale, Cloudflare Tunnel or nginx).
-  4. Build or download the app and connect (docs/ANDROID.md).
+  Next steps:
 EOF
+n=1
+[ "$S_ND_MODE" = install ] && { echo "  $n. Open Navidrome and create your admin user: http://${LAN:-<server>}:$S_ND_PORT"
+  [ "$S_HOST" = 127.0.0.1 ] && echo "     (bound to 127.0.0.1: use  ssh -L $S_ND_PORT:127.0.0.1:$S_ND_PORT <server>  then http://localhost:$S_ND_PORT)"; n=$((n+1)); }
+echo "  $n. Get your Deezer ARL (docs/SETUP.md, step 5)."; n=$((n+1))
+[ "$S_EXPOSE" = none ] && { echo "  $n. Make the server reachable from your phone (docs/EXPOSE.md)."; n=$((n+1)); }
+[ "$S_BUILD_APK" = yes ] || { echo "  $n. Build the app: ./scripts/build-apk.sh --server ${S_PUBLIC_URL:-<address>} --publish"; n=$((n+1)); }
+echo "  $n. In the app: Server = ${S_PUBLIC_URL:-<address>}, your Navidrome login, the ARL."
+echo

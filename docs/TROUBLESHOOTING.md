@@ -41,6 +41,19 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | Jobs wait forever | **Wi‑Fi only** is on and you're on mobile data, or battery saver blocks background work: Apps → Rip Stream → Battery → Unrestricted |
 | "App not installed" when updating | The new APK is signed with another key. Use the same `release.jks` ([ANDROID.md](ANDROID.md#build)) or uninstall first |
 
+## Sources
+
+| Symptom | Fix |
+|---|---|
+| `Qobuz isn't connected` / `Tidal isn't connected` | Connect it in *Settings → Sources* (CLI: config keys or `--tidal-login`), or pick another source |
+| `Qobuz: wrong email or password` | Check the login on play.qobuz.com. Accounts created with Google/Apple/Facebook need a Qobuz password set first |
+| Qobuz refuses a free account | Downloads need **Studio or Sublime**; free/trial accounts only stream 30 s previews |
+| Tidal login link expired | Tap **Connect Tidal** again (links last 5 minutes) |
+| Many "no match" on YouTube | Raise the chance of a match by lowering `MIN_MATCH_SCORE` (e.g. `0.45`), or use another source |
+| SoundCloud track skipped | It's a DRM-protected label upload or a Go+ preview; try YouTube |
+| YouTube/SoundCloud fail with an ffmpeg error in the log | Install `ffmpeg` (`setup.sh` does it; NixOS: add `pkgs.ffmpeg` to the service `path`) |
+| Spotify / Apple Music as a source? | Not possible (DRM): their links work as input, tracks are matched on your source. See [SOURCES.md](SOURCES.md) |
+
 ## Server install
 
 | Symptom | Fix |

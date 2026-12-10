@@ -1,32 +1,36 @@
-# Full Rip Stream stack: Navidrome + Rip Stream server.
-#   cp .env.example .env   # then edit it
-#   docker compose up -d
-# Navidrome: http://<host>:4533   Rip Stream: http://<host>:5050
+# Rip Stream stack. Normally configured by `sudo ./scripts/setup.sh` (Docker mode),
+# which writes .env. By hand: cp .env.example .env, edit, docker compose up -d --build
 services:
+  # Only started when COMPOSE_PROFILES contains "navidrome" (you may already run one).
   navidrome:
     image: deluan/navidrome:latest
+    profiles: ["navidrome"]
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "${NAVIDROME_BIND:-0.0.0.0}:4533:4533"
+      - "${BIND:-127.0.0.1}:${NAVIDROME_PORT:-4533}:4533"
     environment:
       ND_LOGLEVEL: info
       ND_SCANSCHEDULE: "@every 5m"
     volumes:
-      - ./data/navidrome:/data
-      - ./music:/music:ro
+      - ${NAVIDROME_DATA:-./data/navidrome}:/data
+      - ${MUSIC_ROOT:-./music}:/music:ro
 
   ripstream:
     build: ./server
     restart: unless-stopped
-    depends_on: [navidrome]
     ports:
-      - "${RIPSTREAM_BIND:-0.0.0.0}:5050:5050"
+      - "${BIND:-127.0.0.1}:${RIPSTREAM_PORT:-5050}:5050"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
-      NAVIDROME_URL: http://navidrome:4533
+      # Navidrome from this stack, or your own (e.g. http://host.docker.internal:4533)
+      NAVIDROME_URL: ${NAVIDROME_URL:-http://navidrome:4533}
+      DEEZER_QUALITY: ${DEEZER_QUALITY:-2}
+      MIN_MATCH_SCORE: ${MIN_MATCH_SCORE:-0.55}
     volumes:
-      - ./music:/music
-      - ./data/navidrome:/navidrome
-      - ./data/ripstream:/data
+      - ${MUSIC_ROOT:-./music}:/music
+      - ${NAVIDROME_DATA:-./data/navidrome}:/navidrome
+      - ${DATA_DIR:-./data/ripstream}:/data

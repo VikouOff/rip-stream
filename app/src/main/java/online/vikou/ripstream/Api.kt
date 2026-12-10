@@ -27,6 +27,7 @@ data class Job(
     val log: List<LogLine>,
     val created: Double,
     val paused: Boolean,
+    val source: String,
 ) {
     val isActive get() = status == "queued" || status == "running"
 
@@ -57,12 +58,28 @@ data class Job(
                 },
                 created = o.optDouble("created"),
                 paused = o.optBoolean("paused"),
+                source = o.optString("source", "deezer"),
             )
         }
     }
 }
 
 class ApiException(val code: Int, message: String) : IOException(message)
+
+/** A place songs can be downloaded from (GET /api/sources). */
+data class Source(
+    val id: String, val name: String, val quality: String, val needs: String, val available: Boolean,
+) {
+    companion object {
+        val ALL = listOf("deezer", "qobuz", "tidal", "youtube", "soundcloud")
+        fun name(id: String) = when (id) {
+            "qobuz" -> "Qobuz"; "tidal" -> "Tidal"; "youtube" -> "YouTube"
+            "soundcloud" -> "SoundCloud"; else -> "Deezer"
+        }
+    }
+}
+
+data class TidalLogin(val deviceCode: String, val url: String, val interval: Long)
 
 /** Talks to streamrip-web. Logs in again by itself when the session has expired. */
 class Api(private val prefs: Prefs) {
@@ -80,15 +97,52 @@ class Api(private val prefs: Prefs) {
             .put("username", username)
             .put("password", password)
             .put("arl", arl)
+        // Other sources ride along so a new session has them too.
+        val qEmail = prefs.settings.value.qobuzEmail
+        if (qEmail.isNotBlank() && prefs.qobuzPassword.isNotBlank())
+            body.put("qobuz_email", qEmail).put("qobuz_password", prefs.qobuzPassword)
+        prefs.tidalTokens.takeIf { it.isNotBlank() }?.let { body.put("tidal", JSONObject(it)) }
         val res = JSONObject(request("POST", "/api/login", body.toString(), auth = false))
         val token = res.getString("token")
         prefs.token = token
         return token
     }
 
-    suspend fun createJob(input: String, public: Boolean = true): Job =
+    suspend fun createJob(input: String, public: Boolean = true, source: String = prefs.settings.value.source): Job =
         Job.from(JSONObject(authed("POST", "/api/jobs",
-            JSONObject().put("input", input).put("public", public).toString())))
+            JSONObject().put("input", input).put("public", public).put("source", source).toString())))
+
+    suspend fun sources(): List<Source> {
+        val arr = JSONArray(authed("GET", "/api/sources"))
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Source(o.getString("id"), o.optString("name"), o.optString("quality"),
+                o.optString("needs"), o.optBoolean("available"))
+        }
+    }
+
+    /** Connect Qobuz (checked by the server) or disconnect it with an empty email. */
+    suspend fun connectQobuz(email: String, password: String) {
+        authed("POST", "/api/sources/qobuz", JSONObject().put("email", email).put("password", password).toString())
+    }
+
+    suspend fun tidalStart(): TidalLogin {
+        val o = JSONObject(authed("POST", "/api/sources/tidal/start", "{}"))
+        return TidalLogin(o.getString("device_code"), o.getString("url"), o.optLong("interval", 2))
+    }
+
+    /** null while waiting for the browser login, the tokens once done. Throws on error. */
+    suspend fun tidalPoll(deviceCode: String): JSONObject? {
+        val o = JSONObject(authed("POST", "/api/sources/tidal/poll",
+            JSONObject().put("device_code", deviceCode).toString()))
+        return when (o.optString("status")) {
+            "ok" -> o.getJSONObject("tokens")
+            "pending" -> null
+            else -> throw ApiException(400, o.optString("detail", "Tidal login failed"))
+        }
+    }
+
+    suspend fun tidalDisconnect() { authed("POST", "/api/sources/tidal/disconnect", "{}") }
 
     suspend fun cancel(id: String): Job = Job.from(JSONObject(authed("POST", "/api/jobs/$id/cancel", "{}")))
     suspend fun pause(id: String): Job = Job.from(JSONObject(authed("POST", "/api/jobs/$id/pause", "{}")))

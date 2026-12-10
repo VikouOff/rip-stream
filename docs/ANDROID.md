@@ -64,7 +64,7 @@ Settings and login are kept.
 |---|---|
 | **Server** | how the phone reaches the server ([EXPOSE.md](EXPOSE.md)), e.g. `https://rip.example.com`, `https://music.example.com/rip`, `http://100.x.y.z:5050` |
 | **Navidrome user / Password** | your Navidrome login |
-| **Deezer ARL** | the `arl` cookie ([SETUP.md](SETUP.md#5-get-your-deezer-arl)) |
+| **Deezer ARL** (optional) | the `arl` cookie ([SETUP.md](SETUP.md#5-get-your-deezer-arl)). Leave empty if you don't use Deezer |
 | Advanced → **Navidrome address** | leave empty: the server uses its own `NAVIDROME_URL`. Only set it if you want the server to check your password against another Navidrome. |
 
 The password and ARL are encrypted on the phone with an Android Keystore key
@@ -78,10 +78,11 @@ session, the app logs in again by itself.
   **Share** → **Rip Stream**. With *Rip automatically* on, it's queued at once
   ("Added to Rip Stream"); otherwise the app opens with the link filled in.
 - **Home**: paste a link (or tap the clipboard suggestion) or type
-  `Artist - Title`, then **Rip**. Shows recent jobs and free space on the server.
+  `Artist - Title`, pick the **source** chip (Deezer, Qobuz, Tidal, YouTube,
+  SoundCloud), then **Rip**. Shows recent jobs and free space on the server.
 - **Queue**: the running job with progress, live log, **Pause / Resume** and
   **Cancel**; history below. Tap a finished job to see details and the list of
-  **missing tracks** (not found on Deezer).
+  **missing tracks** (not found on the source).
 - **Notifications**: progress with Pause/Cancel buttons while it runs; then
   "*Name* is ready" with **Open Navidrome** and **See N missing**.
 
@@ -99,7 +100,11 @@ and resumes after a reboot.
 | Notify when done | Final notification (progress notification is always shown while running) |
 | Wi‑Fi only | Shares wait until the phone is on an unmetered network |
 | Public playlists | Make ripped playlists visible to every Navidrome user |
-| Server | Shows who's connected; **Sign out** forgets password and ARL |
+| Sources → Download from | Default source for shares and Home |
+| Sources → Qobuz | Email + password → **Connect Qobuz** (needs Studio/Sublime) |
+| Sources → Tidal | **Connect Tidal** opens tidal.com to log in (needs a subscription) |
+| Sources → YouTube / SoundCloud | Always available, lossy |
+| Server | Shows who's connected; **Sign out** forgets password, ARL and source logins |
 
 ## Code map
 

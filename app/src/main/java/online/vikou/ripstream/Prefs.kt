@@ -27,6 +27,9 @@ data class Settings(
     val notify: Boolean = true,
     val wifiOnly: Boolean = false,
     val publicPlaylists: Boolean = true,
+    /** Where songs are downloaded from: deezer | qobuz | tidal | youtube | soundcloud */
+    val source: String = "deezer",
+    val qobuzEmail: String = "",
 )
 
 /** Plain settings in SharedPreferences; password and ARL encrypted with a Keystore AES key. */
@@ -47,6 +50,8 @@ class Prefs private constructor(context: Context) {
         notify = sp.getBoolean("notify", true),
         wifiOnly = sp.getBoolean("wifiOnly", false),
         publicPlaylists = sp.getBoolean("publicPlaylists", true),
+        source = sp.getString("source", "deezer") ?: "deezer",
+        qobuzEmail = sp.getString("qobuzEmail", "") ?: "",
     )
 
     fun update(block: (Settings) -> Settings) {
@@ -63,6 +68,8 @@ class Prefs private constructor(context: Context) {
             .putBoolean("notify", s.notify)
             .putBoolean("wifiOnly", s.wifiOnly)
             .putBoolean("publicPlaylists", s.publicPlaylists)
+            .putString("source", s.source)
+            .putString("qobuzEmail", s.qobuzEmail.trim())
             .apply()
         _settings.value = read()
     }
@@ -75,15 +82,24 @@ class Prefs private constructor(context: Context) {
         get() = decrypt(sp.getString("arl", null))
         set(v) = sp.edit().putString("arl", encrypt(v)).apply()
 
+    var qobuzPassword: String
+        get() = decrypt(sp.getString("qobuzPw", null))
+        set(v) = sp.edit().putString("qobuzPw", encrypt(v)).apply()
+
+    /** Tidal OAuth tokens (JSON) from the device login, re-sent at each server login. */
+    var tidalTokens: String
+        get() = decrypt(sp.getString("tidal", null))
+        set(v) = sp.edit().putString("tidal", encrypt(v)).apply()
+
     var token: String
         get() = sp.getString("token", "") ?: ""
         set(v) = sp.edit().putString("token", v).apply()
 
-    val isConfigured: Boolean get() = settings.value.username.isNotBlank() && arl.isNotBlank()
+    val isConfigured: Boolean get() = settings.value.username.isNotBlank() && password.isNotBlank()
 
     fun signOut() {
-        sp.edit().remove("pw").remove("arl").remove("token").apply()
-        update { it.copy(username = "") }
+        sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").apply()
+        update { it.copy(username = "", qobuzEmail = "", source = "deezer") }
     }
 
     private fun key(): SecretKey {
