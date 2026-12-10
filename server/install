@@ -6,11 +6,17 @@ Usage (the command name is chosen at setup, rip-stream by default):
   rip-stream https://music.apple.com/fr/album/...
   rip-stream "Daft Punk - One More Time"
   rip-stream -s qobuz https://open.spotify.com/album/...   # pick where to download from
+  rip-stream --format mp3 "Daft Punk - One More Time"
 
 Options:
   -s, --source NAME   deezer | qobuz | tidal | youtube | soundcloud
                       (default: "source" in the config file, else the server's
                       default chosen at setup)
+  --format F          flac (FLAC only) | mp3 (MP3 only) | flac+mp3 (FLAC when the
+                      source has it, else MP3). Default: "format" in the config
+                      file, else the server's default (flac+mp3)
+  --no-fallback       only the chosen source: don't look for missing songs on the
+                      other sources, YouTube and SoundCloud
   --sources           show which sources your login can use
   --tidal-login       link a Tidal account (opens a tidal.com login link)
 
@@ -166,9 +172,15 @@ def _new_entries(prev, log):
     return log
 
 
-def drive(token, text, source):
+FORMATS = ("flac", "mp3", "flac+mp3")
+
+
+def drive(token, text, source, fmt="", fallback=None):
     """Queue a background job (same as the Android app) and stream its log."""
-    job = api(token, "POST", "/api/jobs", {"input": text, "public": True, "source": source})
+    body = {"input": text, "public": True, "source": source, "format": fmt}
+    if fallback is not None:
+        body["fallback"] = fallback
+    job = api(token, "POST", "/api/jobs", body)
     seen = []
     try:
         while True:
@@ -287,6 +299,8 @@ def main():
     name = os.environ.get("RIPSTREAM_CLI_NAME") or os.path.basename(sys.argv[0])
     as_install = name == "install"
     source = None
+    fmt = None
+    fallback = None
     action = None
     rest = []
     i = 0
@@ -296,8 +310,16 @@ def main():
             source = args[i + 1].lower()
             i += 2
             continue
+        if a == "--format" and i + 1 < len(args):
+            fmt = args[i + 1].lower()
+            i += 2
+            continue
         if a.startswith("--source="):
             source = a.split("=", 1)[1].lower()
+        elif a.startswith("--format="):
+            fmt = a.split("=", 1)[1].lower()
+        elif a == "--no-fallback":
+            fallback = False
         elif a in ("--sources", "--tidal-login"):
             action = a
         else:
@@ -314,6 +336,11 @@ def main():
     source = source or conf.get("source") or ""   # "" = the server's default source
     if source and source not in SOURCES:
         die(f"unknown source '{source}' (use one of: {', '.join(SOURCES)})", 2)
+    fmt = (fmt or conf.get("format") or "").replace(" ", "")
+    if fmt and fmt not in FORMATS:
+        die(f"unknown format '{fmt}' (use one of: {', '.join(FORMATS)})", 2)
+    if fallback is None and "fallback" in conf:
+        fallback = bool(conf["fallback"])
     try:
         token = session(conf)
         if action == "--sources":
@@ -326,7 +353,7 @@ def main():
             return
         text = " ".join(rest)
         text = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", text.strip())
-        ok = drive(token, text, source)
+        ok = drive(token, text, source, fmt, fallback)
     except KeyboardInterrupt:
         die("interrupted, job cancelled (files already ripped are kept)", 130)
     except urllib.error.HTTPError as e:

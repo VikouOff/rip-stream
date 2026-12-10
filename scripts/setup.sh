@@ -20,6 +20,7 @@
 #   --quality flac|mp3-320|mp3-128   (Deezer)   --match-score 0.55
 #   --default-source deezer|qobuz|tidal|youtube|soundcloud
 #   --tidal-quality hires|flac|aac   --qobuz-quality hires|hires-96|flac|mp3-320
+#   --format flac|mp3|flac+mp3       --fallback yes|no   (users can change both)
 #   --cli-name NAME (or "none")      --cli-dir DIR
 #   --expose none|tailscale|cloudflare|nginx   --public-url URL   --domain NAME
 #   --build-apk yes|no
@@ -65,6 +66,8 @@ S_MATCH=0.55
 S_DEFAULT_SOURCE=deezer
 S_TIDAL_QUALITY=flac
 S_QOBUZ_QUALITY=flac
+S_FORMAT=flac+mp3
+S_FALLBACK=yes
 S_SPOTIFY_ID=
 S_SPOTIFY_SECRET=
 S_CLI_NAME=rip-stream
@@ -75,7 +78,7 @@ S_CF_TOKEN=
 S_PUBLIC_URL=
 S_BUILD_APK=no
 SETTINGS=(MODE PREFIX DATA_DIR HOST PORT MUSIC_ROOT ND_MODE ND_PORT ND_URL ND_DATA QUALITY
-          DEFAULT_SOURCE TIDAL_QUALITY QOBUZ_QUALITY MATCH SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
+          DEFAULT_SOURCE TIDAL_QUALITY QOBUZ_QUALITY FORMAT FALLBACK MATCH SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
 
 load_settings() {
   [ -r "$CONF" ] || return 1
@@ -240,6 +243,11 @@ wizard() {
     hires-96 "FLAC up to 24-bit/96 kHz" \
     flac     "FLAC 16-bit/44.1 kHz, CD quality" \
     mp3-320  "MP3 320 kbps"
+  choose S_FORMAT "Format (what ends up in the library):" \
+    flac+mp3 "FLAC when the source has it, else MP3" \
+    flac     "FLAC only: lossy songs are skipped" \
+    mp3      "MP3 320 only: smaller files"
+  yesno S_FALLBACK "Look for songs missing on the source on the other sources (then YouTube, SoundCloud)?"
   hint "Logins (Deezer cookie, Qobuz password, Tidal/Spotify link) come after the install:"
   hint "you'll be asked, or run  sudo ./scripts/setup.sh --accounts  any time."
   hint "How close a title must be to accept a match: higher = fewer wrong songs, more 'missing'"
@@ -301,6 +309,8 @@ show_settings() {
   row "Deezer quality"      "$S_QUALITY"
   row "Tidal quality"       "$S_TIDAL_QUALITY"
   row "Qobuz quality"       "$S_QOBUZ_QUALITY"
+  row "Format"              "$S_FORMAT"
+  row "Other sources"       "$S_FALLBACK"
   row "Match strictness"    "$S_MATCH"
   row "Spotify client ID"   "${S_SPOTIFY_ID:-${D}not set${N}}"
   row "Spotify secret"      "$(sec "$S_SPOTIFY_SECRET")"
@@ -330,20 +340,22 @@ edit_setting() {
     12) choose S_QUALITY "Deezer quality:" flac "FLAC" mp3-320 "MP3 320" mp3-128 "MP3 128" ;;
     13) choose S_TIDAL_QUALITY "Tidal quality:" hires "FLAC up to 24-bit" flac "FLAC 16/44.1" aac "AAC 320" ;;
     14) choose S_QOBUZ_QUALITY "Qobuz quality:" hires "FLAC 24/192" hires-96 "FLAC 24/96" flac "FLAC 16/44.1" mp3-320 "MP3 320" ;;
-    15) ask S_MATCH "Match strictness (0-1)" v_score ;;
-    16) ask S_SPOTIFY_ID "Spotify client ID" ;;
-    17) ask_secret S_SPOTIFY_SECRET "Spotify client secret" ;;
-    18) ask S_CLI_NAME "Command name (none = no command)" v_cli ;;
-    19) ask S_CLI_DIR "Command folder" v_path ;;
-    20) choose S_EXPOSE "Phone access:" none "do it myself" tailscale "Tailscale" cloudflare "Cloudflare Tunnel" nginx "nginx + Let's Encrypt" ;;
-    21) ask S_DOMAIN "Domain" v_domain ;;
-    22) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
-    23) ask S_PUBLIC_URL "Address the app will use" v_url ;;
-    24) yesno S_BUILD_APK "Build the Android app?" ;;
+    15) choose S_FORMAT "Format:" flac+mp3 "FLAC, else MP3" flac "FLAC only" mp3 "MP3 320 only" ;;
+    16) yesno S_FALLBACK "Look for missing songs on the other sources?" ;;
+    17) ask S_MATCH "Match strictness (0-1)" v_score ;;
+    18) ask S_SPOTIFY_ID "Spotify client ID" ;;
+    19) ask_secret S_SPOTIFY_SECRET "Spotify client secret" ;;
+    20) ask S_CLI_NAME "Command name (none = no command)" v_cli ;;
+    21) ask S_CLI_DIR "Command folder" v_path ;;
+    22) choose S_EXPOSE "Phone access:" none "do it myself" tailscale "Tailscale" cloudflare "Cloudflare Tunnel" nginx "nginx + Let's Encrypt" ;;
+    23) ask S_DOMAIN "Domain" v_domain ;;
+    24) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
+    25) ask S_PUBLIC_URL "Address the app will use" v_url ;;
+    26) yesno S_BUILD_APK "Build the Android app?" ;;
     *)  warn "no setting $1" ;;
   esac
   # keep an automatic app address in sync with port / access / domain changes
-  if [ "$1" != 23 ] && [ "$S_PUBLIC_URL" = "$auto_url" ]; then S_PUBLIC_URL=$(default_public_url); fi
+  if [ "$1" != 25 ] && [ "$S_PUBLIC_URL" = "$auto_url" ]; then S_PUBLIC_URL=$(default_public_url); fi
   return 0
 }
 menu() {
@@ -421,6 +433,8 @@ DEEZER_QUALITY=$(quality_num)
 TIDAL_QUALITY=$(tidal_num)
 QOBUZ_QUALITY=$(qobuz_num)
 DEFAULT_SOURCE=$S_DEFAULT_SOURCE
+DEFAULT_FORMAT=$S_FORMAT
+FALLBACK=$([ "$S_FALLBACK" = yes ] && echo 1 || echo 0)
 ACCOUNTS_FILE=$ETC/accounts.json
 MIN_MATCH_SCORE=$S_MATCH
 RIPSTREAM_HOST=$S_HOST
@@ -513,6 +527,8 @@ DEEZER_QUALITY=$(quality_num)
 TIDAL_QUALITY=$(tidal_num)
 QOBUZ_QUALITY=$(qobuz_num)
 DEFAULT_SOURCE=$S_DEFAULT_SOURCE
+DEFAULT_FORMAT=$S_FORMAT
+FALLBACK=$([ "$S_FALLBACK" = yes ] && echo 1 || echo 0)
 MIN_MATCH_SCORE=$S_MATCH
 SPOTIFY_CLIENT_ID=$S_SPOTIFY_ID
 SPOTIFY_CLIENT_SECRET=$S_SPOTIFY_SECRET
@@ -574,7 +590,7 @@ setup_expose() {
       fi ;;
     cloudflare)
       step "Cloudflare Tunnel"
-      if [ -z "$S_CF_TOKEN" ]; then warn "no tunnel token set (setting 22)"; return; fi
+      if [ -z "$S_CF_TOKEN" ]; then warn "no tunnel token set (setting 24)"; return; fi
       need_docker
       docker rm -f ripstream-cloudflared >/dev/null 2>&1 || true
       docker run -d --name ripstream-cloudflared --restart unless-stopped --network host \
@@ -584,7 +600,7 @@ setup_expose() {
       [ "$S_ND_MODE" = install ] && hint "For other music apps add e.g. music.<domain> → HTTP → localhost:$S_ND_PORT" ;;
     nginx)
       step "nginx + Let's Encrypt"
-      [ -n "$S_DOMAIN" ] || { warn "no domain set (setting 21)"; return; }
+      [ -n "$S_DOMAIN" ] || { warn "no domain set (setting 23)"; return; }
       case "$OS" in
         apt) apt-get install -y -qq nginx certbot python3-certbot-nginx >/dev/null ;;
         dnf) dnf install -y -q nginx certbot python3-certbot-nginx ;;
@@ -665,7 +681,7 @@ accounts_menu() {
       1) run_accounts deezer || true ;;
       2) run_accounts qobuz || true ;;
       3) run_accounts tidal || true ;;
-      4) if [ -z "$S_SPOTIFY_ID" ]; then warn "set the Spotify client ID/secret first (settings 16-17)"
+      4) if [ -z "$S_SPOTIFY_ID" ]; then warn "set the Spotify client ID/secret first (settings 18-19)"
          else run_accounts spotify || true; fi ;;
       r) v=; choose v "Remove which login?" deezer "" qobuz "" tidal "" spotify ""
          run_accounts remove "$v" || true ;;
@@ -728,13 +744,15 @@ while [ $# -gt 0 ]; do
     --default-source) S_DEFAULT_SOURCE=$2; shift ;;
     --tidal-quality) S_TIDAL_QUALITY=$2; shift ;;
     --qobuz-quality) S_QOBUZ_QUALITY=$2; shift ;;
+    --format) S_FORMAT=$2; shift ;;
+    --fallback) S_FALLBACK=$2; shift ;;
     --cli-name) S_CLI_NAME=$2; shift ;;
     --cli-dir) S_CLI_DIR=$2; shift ;;
     --expose) S_EXPOSE=$2; shift ;;
     --domain) S_DOMAIN=$2; shift ;;
     --public-url) S_PUBLIC_URL=$2; shift ;;
     --build-apk) S_BUILD_APK=$2; shift ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -754,6 +772,8 @@ case "$S_QUALITY" in flac|mp3-320|mp3-128) ;; *) die "--quality must be flac, mp
 case "$S_DEFAULT_SOURCE" in deezer|qobuz|tidal|youtube|soundcloud) ;; *) die "--default-source must be deezer, qobuz, tidal, youtube or soundcloud" ;; esac
 case "$S_TIDAL_QUALITY" in hires|flac|aac) ;; *) die "--tidal-quality must be hires, flac or aac" ;; esac
 case "$S_QOBUZ_QUALITY" in hires|hires-96|flac|mp3-320) ;; *) die "--qobuz-quality must be hires, hires-96, flac or mp3-320" ;; esac
+case "$S_FORMAT" in flac|mp3|flac+mp3) ;; *) die "--format must be flac, mp3 or flac+mp3" ;; esac
+case "$S_FALLBACK" in yes|no) ;; *) die "--fallback must be yes or no" ;; esac
 case "$S_EXPOSE" in none|tailscale|cloudflare|nginx) ;; *) die "--expose must be none, tailscale, cloudflare or nginx" ;; esac
 
 if [ "$YES" = 1 ] || [ "$INTERACTIVE" = 0 ]; then

@@ -43,11 +43,12 @@ async def noop(*a, **k): return None
 app.ask = ask
 app.run_rip_url = run_rip_url
 app._download_artist_bg = artist_bg
+app.download_tracks = rec("tracks")
 app.download_tracks_from_spotify = rec("tracks")
 app.download_tracks_alt = rec("tracks")
 app.trigger_navidrome_rescan = noop
 app.make_playlists_public = noop
-app._create_navidrome_playlist = lambda ws, n, t: (n, len(t))
+app._source_config = lambda session, source: "/nonexistent.toml"
 app.session_sources = lambda p: {k: True for k in app.SOURCES}
 
 async def one(label, text):

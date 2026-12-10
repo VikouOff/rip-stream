@@ -112,7 +112,8 @@ class Api(private val prefs: Prefs) {
 
     suspend fun createJob(input: String, public: Boolean = true, source: String = prefs.settings.value.source): Job =
         Job.from(JSONObject(authed("POST", "/api/jobs",
-            JSONObject().put("input", input).put("public", public).put("source", source).toString())))
+            JSONObject().put("input", input).put("public", public).put("source", source)
+                .put("format", prefs.settings.value.format).put("fallback", prefs.settings.value.fallback).toString())))
 
     suspend fun sources(): List<Source> {
         val arr = JSONArray(authed("GET", "/api/sources"))

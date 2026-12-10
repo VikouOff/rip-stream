@@ -32,6 +32,8 @@ services:
       TIDAL_QUALITY: ${TIDAL_QUALITY:-2}
       QOBUZ_QUALITY: ${QOBUZ_QUALITY:-2}
       DEFAULT_SOURCE: ${DEFAULT_SOURCE:-deezer}
+      DEFAULT_FORMAT: ${DEFAULT_FORMAT:-flac+mp3}
+      FALLBACK: ${FALLBACK:-1}
       MIN_MATCH_SCORE: ${MIN_MATCH_SCORE:-0.55}
     volumes:
       - ${MUSIC_ROOT:-./music}:/music

@@ -74,8 +74,8 @@ rip-stream --sources
 ✓ deezer      FLAC 16/44.1 (Premium) · MP3 128 (free) [default] [server account]
 · qobuz       FLAC up to 24-bit/192 kHz  (Qobuz Studio/Sublime subscription …)
 · tidal       FLAC 16/44.1, up to 24-bit (HiFi Plus)  (Tidal subscription …)
-✓ youtube     Opus/AAC ~128-160 kbps (lossy)
-✓ soundcloud  MP3/Opus 128 kbps (lossy), Go+ tracks = 30 s preview
+✓ youtube     lossy ~128-160 kbps, saved as MP3
+✓ soundcloud  lossy 128 kbps, saved as MP3, Go+ tracks = 30 s preview
 ```
 
 - **Qobuz**: add `"qobuz_email"` and `"qobuz_password_file"` to the config,
@@ -86,6 +86,20 @@ rip-stream --sources
 
 Using a source that isn't connected fails with
 `HTTP 400 Qobuz isn't connected`.
+
+### Format and other sources
+
+```sh
+rip-stream --format flac "Daft Punk - Veridis Quo"     # FLAC only
+rip-stream --format mp3 https://open.spotify.com/...  # MP3 320 only
+rip-stream --no-fallback "Joji - Thom"                 # only the chosen source
+```
+
+`--format flac|mp3|flac+mp3` (default `flac+mp3`: FLAC when the source has it,
+else MP3). Songs missing on the source are looked for on the other sources,
+then YouTube and SoundCloud, unless `--no-fallback`. Defaults for every run:
+`"format": "mp3"` and `"fallback": false` in the config. See
+[SOURCES.md](SOURCES.md#missing-songs-other-sources-fallback).
 
 The session token is cached in `~/.cache/streamrip-cli-token` so repeated calls
 don't log in again.

@@ -102,6 +102,53 @@ Chosen in the installer (*4. Downloads*, or `--default-source`,
 `--quality` for Deezer). The app and CLI use the server default until a user
 picks their own (*Settings → Sources*, "Use the server default" goes back).
 
+## Missing songs: other sources (fallback)
+
+A song that isn't on the chosen source, isn't available there (region,
+licence) or fails to download is looked for on the **next source**, and so on:
+
+1. the chosen source,
+2. your other connected services: **Qobuz**, **Tidal**, **Deezer**,
+3. **YouTube**, then **SoundCloud** (not with *FLAC only*).
+
+Only the missing songs move on; the rest stays from the chosen source. A
+playlist keeps its order whatever source each song came from. The job log
+says where each song was found:
+
+```text
+[3/5] Joji - Thom
+    not found on Deezer
+Trying YouTube for 2 song(s) missing on Deezer...
+YouTube: Joji - Thom
+    match: joji - thom (1.00)
+From Deezer: 3 · YouTube: 2
+DONE. 5 downloaded, 0 unavailable, 0 no match.
+```
+
+Turn it off in the app (*Settings → Sources → Try other sources*), per run with
+`rip-stream --no-fallback`, or for everyone with `FALLBACK=0` (installer:
+*Other sources*).
+
+## Format: FLAC only, MP3 only, FLAC + MP3
+
+What ends up in the library, whatever the source:
+
+<p align="center"><img src="media/screenshots/09-format.png" width="420" alt="App settings: Format (FLAC only, FLAC + MP3, MP3 only) and Try other sources"></p>
+
+| Format | Deezer | Qobuz | Tidal | YouTube / SoundCloud |
+|---|---|---|---|---|
+| **FLAC + MP3** (default) | FLAC (Premium), MP3 (free) | your quality setting | your quality setting | converted to **MP3** |
+| **FLAC only** | FLAC | FLAC (at least 16/44.1) | FLAC (at least 16/44.1) | never used |
+| **MP3 only** | MP3 320 | MP3 320 | FLAC converted to MP3 320 | converted to **MP3** |
+
+- *FLAC only*: a song that only comes back as MP3 (a free Deezer account,
+  for example) is thrown away and the next source is tried. Songs that only
+  exist on YouTube are listed as missing, with a hint to switch to FLAC + MP3.
+- Files already in the library are never deleted or replaced.
+- Pick it in the app (*Settings → Sources → Format*), per run with
+  `rip-stream --format flac|mp3|flac+mp3`, or for everyone with
+  `DEFAULT_FORMAT` (installer: *Format*).
+
 ## Services you can't download from (DRM)
 
 These apps work as **link sources** (share them, Rip Stream matches every track
@@ -122,8 +169,8 @@ Breaking DRM is illegal in most countries and isn't something this project does.
 
 - You have Qobuz or Tidal → use it as the default: best quality, hi-res.
 - You have Deezer Premium → keep Deezer, it has the biggest catalogue match rate.
-- No subscription → YouTube (better catalogue) or SoundCloud. You get lossy files
-  (`.opus`, `.m4a`, `.mp3`) with tags, they play fine in Navidrome.
+- No subscription → YouTube (better catalogue) or SoundCloud. You get lossy
+  files, saved as MP3 with tags.
 
 ## Server side
 

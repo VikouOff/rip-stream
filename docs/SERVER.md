@@ -27,6 +27,8 @@ environment. Restart after changes.
 | `DEEZER_QUALITY` | `2` | Deezer quality: 0 = MP3 128, 1 = MP3 320, 2 = FLAC |
 | `TIDAL_QUALITY` | from the streamrip config | Tidal: 1 = AAC 320, 2 = FLAC 16/44.1, 3 = FLAC up to 24-bit |
 | `QOBUZ_QUALITY` | from the streamrip config | Qobuz: 1 = MP3 320, 2 = FLAC 16/44.1, 3 = 24/96, 4 = 24/192 |
+| `DEFAULT_FORMAT` | `flac+mp3` | Format for jobs that don't name one: `flac` (FLAC only), `mp3` (MP3 320 only), `flac+mp3` (FLAC, else MP3). [SOURCES.md](SOURCES.md#format-flac-only-mp3-only-flac--mp3) |
+| `FALLBACK` | `1` | `1`: songs missing on the job's source are looked for on the user's other sources, then YouTube, SoundCloud. `0`: never |
 | `DEFAULT_SOURCE` | `deezer` | Source for jobs that don't name one (`deezer`, `qobuz`, `tidal`, `youtube`, `soundcloud`). If it isn't available for a user, their first available source is used |
 | `ACCOUNTS_FILE` | `/etc/ripstream/accounts.json` | Server-wide logins written by `setup.sh --accounts` / `accounts.py` ([SOURCES.md](SOURCES.md#server-accounts)) |
 | `MIN_MATCH_SCORE` | `0.55` | How close a search result must be (0–1) to be accepted when matching a track on the source |
@@ -72,11 +74,19 @@ that user's ARL. Settings worth knowing:
 3. **Match on Deezer**: by ISRC/UPC when known, otherwise a fuzzy search on
    title + artist (score ≥ 0.55, accents and punctuation ignored). Albums are
    matched as albums, artists by exact name (then the whole discography).
-4. **Download**: `rip` with the session config, then the `.m3u8` playlist is
-   written for playlists and Navidrome picks everything up on its next scan.
-   Playlists are made public in Navidrome's DB unless the job says otherwise.
-5. Tracks that aren't on Deezer are listed in the log under
-   `No match tracks:`; the app shows them as "missing".
+4. **Download**: `rip` with a copy of the session config (files into
+   `MUSIC_DIR`, quality set by the job's format), then the new files are
+   checked one by one: a song with no file, or with a lossy file under
+   *FLAC only*, counts as missing.
+5. **Other sources**: the missing songs go through steps 3–4 again on the
+   user's other sources, then YouTube and SoundCloud through `yt-dlp`
+   (converted to MP3), unless the job has `fallback: false`
+   ([SOURCES.md](SOURCES.md#missing-songs-other-sources-fallback)).
+6. The `.m3u8` playlist is written in the original order for playlists and
+   Navidrome picks everything up on its next scan. Playlists are made public
+   in Navidrome's DB unless the job says otherwise.
+7. Songs found nowhere are listed in the log under `No match tracks:`; the
+   app shows them as "missing".
 
 ## HTTP API
 
@@ -88,7 +98,7 @@ again automatically).
 |---|---|---|
 | `POST /api/login` | `{"username","password","arl"?,"navidrome_url"?,"qobuz_email"?,"qobuz_password"?,"tidal"?}` | `{"token","user","sources","warnings"}`. 401 if Navidrome or the ARL is rejected; a bad Qobuz/Tidal login only adds a warning. Missing ARL/Qobuz/Tidal = the server accounts, if set |
 | `POST /api/verify` | `{"token"}` | `{"user"}` or 401 |
-| `POST /api/jobs` | `{"input": "<link or text>", "public": true, "source": "deezer"}` | the job (queued). `source` optional (server default). 400 if the source isn't connected |
+| `POST /api/jobs` | `{"input": "<link or text>", "public": true, "source": "deezer", "format": "flac+mp3", "fallback": true}` | the job (queued). `source`, `format`, `fallback` optional (server defaults). 400 if the source isn't connected or the format is unknown |
 | `GET /api/sources` | | `[{"id","name","quality","needs","available","default","shared"}]` for this login (`shared` = from a server account) |
 | `POST /api/sources/qobuz` | `{"email","password"}` | `{"sources"}`; 400 with the reason if refused. Empty email disconnects |
 | `POST /api/sources/tidal/start` | `{}` | `{"device_code","url","interval"}`: open `url` to log in |

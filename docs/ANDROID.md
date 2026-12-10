@@ -115,7 +115,9 @@ and resumes after a reboot.
 | Sources → Download from | Default source for shares and Home |
 | Sources → Qobuz | Email + password → **Connect Qobuz** (needs Studio/Sublime) |
 | Sources → Tidal | **Connect Tidal** opens tidal.com to log in (needs a subscription) |
-| Sources → YouTube / SoundCloud | Always available, lossy |
+| Sources → YouTube / SoundCloud | Always available, lossy (saved as MP3) |
+| Sources → Format | **FLAC only**, **FLAC + MP3** (default: FLAC when the source has it, else MP3) or **MP3 only** |
+| Sources → Try other sources | On: songs missing on your source are looked for on your other sources, then YouTube and SoundCloud ([SOURCES.md](SOURCES.md#missing-songs-other-sources-fallback)) |
 | Server | Shows who's connected; **Sign out** forgets password, ARL and source logins |
 
 ## Code map

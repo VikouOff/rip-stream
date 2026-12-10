@@ -769,12 +769,28 @@ fun SourcesSection(state: AppState) {
                 }
             }
             Divider()
-            SourceRow("YouTube", "Free, no account. Lossy (Opus/AAC ~160 kbps).", true)
+            SourceRow("YouTube", "Free, no account. Lossy (~160 kbps), saved as MP3.", true)
             Divider()
-            SourceRow("SoundCloud", "Free, no account. Lossy 128 kbps; label tracks are often blocked (DRM) or 30 s previews.", true)
+            SourceRow("SoundCloud", "Free, no account. Lossy 128 kbps, saved as MP3; label tracks are often blocked (DRM) or 30 s previews.", true)
         }
     }
     state.sourceMessage?.let { T(it, Type.small, P.accent, Modifier.padding(top = 8.dp)) }
+
+    SectionLabel("Format")
+    Segmented(listOf("flac" to "FLAC only", "flac+mp3" to "FLAC + MP3", "mp3" to "MP3 only"), s.format) { v ->
+        state.prefs.update { it.copy(format = v) }
+    }
+    T(when (s.format) {
+        "flac" -> "Lossless only. A song that only comes as MP3 is skipped (YouTube and SoundCloud are never used)."
+        "mp3" -> "MP3 320 kbps from every source: smaller files."
+        else -> "FLAC when the source has it, else MP3 (YouTube, SoundCloud and free Deezer)."
+    }, Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp, bottom = 10.dp))
+    Card(padding = 0.dp) {
+        Toggle("Try other sources", "A song not found on ${Source.name(state.defaultSource)} is looked for on your other sources, " +
+            "then YouTube and SoundCloud${if (s.format == "flac") " (not with FLAC only)" else ""}", s.fallback) { v ->
+            state.prefs.update { it.copy(fallback = v) }
+        }
+    }
 }
 
 @Composable

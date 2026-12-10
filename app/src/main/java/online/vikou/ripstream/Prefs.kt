@@ -29,6 +29,10 @@ data class Settings(
     val publicPlaylists: Boolean = true,
     /** Where songs are downloaded from: deezer | qobuz | tidal | youtube | soundcloud */
     val source: String = "",   // "" = the server's default source
+    /** flac | mp3 | flac+mp3: what ends up in the library */
+    val format: String = "flac+mp3",
+    /** Look for songs missing on the source on the other ones (then YouTube, SoundCloud). */
+    val fallback: Boolean = true,
     val qobuzEmail: String = "",
     /** ripstream = send links to a Rip Stream server · lidarr = add them to Lidarr directly */
     val backend: String = "ripstream",
@@ -62,6 +66,8 @@ class Prefs private constructor(context: Context) {
         wifiOnly = sp.getBoolean("wifiOnly", false),
         publicPlaylists = sp.getBoolean("publicPlaylists", true),
         source = sp.getString("source", "") ?: "",
+        format = sp.getString("format", "flac+mp3") ?: "flac+mp3",
+        fallback = sp.getBoolean("fallback", true),
         qobuzEmail = sp.getString("qobuzEmail", "") ?: "",
         backend = sp.getString("backend", "ripstream") ?: "ripstream",
         lidarrUrl = sp.getString("lidarrUrl", "") ?: "",
@@ -89,6 +95,8 @@ class Prefs private constructor(context: Context) {
             .putBoolean("wifiOnly", s.wifiOnly)
             .putBoolean("publicPlaylists", s.publicPlaylists)
             .putString("source", s.source)
+            .putString("format", s.format)
+            .putBoolean("fallback", s.fallback)
             .putString("qobuzEmail", s.qobuzEmail.trim())
             .putString("backend", s.backend)
             .putString("lidarrUrl", s.lidarrUrl.trim().trimEnd('/'))

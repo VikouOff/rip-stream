@@ -5,7 +5,9 @@
 Share a song, album, playlist or artist from **any music app** to Rip Stream.
 Your server finds it on the source you pick (**Deezer, Qobuz, Tidal, YouTube or
 SoundCloud**), downloads it (FLAC when the source has it) into **Navidrome**,
-builds the playlist, and your phone tells you when it's ready.
+builds the playlist, and your phone tells you when it's ready. A song your
+source doesn't have is looked for on your other sources, then YouTube; you pick
+**FLAC only**, **MP3 only** or **FLAC + MP3**.
 
 **Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen,
 paste your Lidarr address and API key: no Rip Stream server needed. Shared
@@ -88,7 +90,7 @@ from a blank server to the first download.
 | [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), installer questions and settings menu, Deezer ARL, Spotify keys, first rip |
 | [docs/LIDARR.md](docs/LIDARR.md) | Use the app with your Lidarr instead of a Rip Stream server: API key, connect, what each link adds, playlists on Navidrome, with screenshots |
 | [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist) and the test results |
-| [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; what needs a subscription; what's impossible (DRM) |
+| [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; fallback for missing songs; FLAC / MP3 format; what needs a subscription; what's impossible (DRM) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |
 | [docs/ANDROID.md](docs/ANDROID.md) | Building, signing and installing the app; using it; settings and themes |
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |

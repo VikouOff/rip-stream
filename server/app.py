@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Optional
 
 import requests
 from fastapi import (
@@ -1515,8 +1516,6 @@ def deezer_get_playlist_info(playlist_id):
         tracks_raw = data.get("tracks", {}).get("data", [])
         tracks = []
         for t in tracks_raw:
-            if not t.get("readable", True):
-                continue
             tracks.append({
                 "id": t["id"],
                 "name": t.get("title", "?"),
@@ -1548,101 +1547,24 @@ def deezer_get_playlist_info(playlist_id):
         return None, []
 
 
-def _create_navidrome_playlist(ws, playlist_name, track_names):
-    all_audio = set(f for f in os.listdir(MUSIC_DIR) if f.endswith((".flac", ".mp3", ".m4a")))
-    entries = []
-    for name in track_names:
-        found = None
-        for ext in (".flac", ".mp3", ".m4a"):
-            exact = f"{name}{ext}"
-            if exact in all_audio:
-                found = exact
-                break
-        if not found:
-            prefix = name[:20].lower()
-            for f in sorted(all_audio):
-                if f.lower().startswith(prefix):
-                    found = f
-                    break
-        entries.append(found or f"{name}.flac")
-
-    safe_name = re.sub(r'\.(wav|mp3|flac|m4a|ogg)$', '', playlist_name, flags=re.IGNORECASE)
-    safe_name = re.sub(r'[/\\:*?"<>|]', '-', safe_name).strip()[:80]
-    if not safe_name:
-        safe_name = "playlist"
-    m3u_path = os.path.join(MUSIC_DIR, f"{safe_name}.m3u8")
-    with open(m3u_path, "w", encoding="utf-8") as f:
-        f.write("#EXTM3U\n")
-        for pf in entries:
-            title = pf.rsplit(".", 1)[0] if "." in pf else pf
-            f.write(f"#EXTINF:-1,{title}\n{pf}\n")
-
-    return safe_name, len(entries)
-
-
 async def handle_deezer_url(ws, session, url: str):
     clean = re.sub(r'deezer\.com/[a-z]{2}/', 'deezer.com/', url)
-    if _job_source(session) != "deezer":
-        return await deezer_url_other_source(ws, session, clean)
-
-    if "/playlist/" in clean:
-        pid = clean.split("/playlist/")[-1].split("?")[0].split("&")[0]
-        await send_msg(ws, "info", f"Fetching Deezer playlist info...")
-        loop = asyncio.get_event_loop()
-        name, tracks = await loop.run_in_executor(None, deezer_get_playlist_info, pid)
-        if not tracks:
-            await send_msg(ws, "error", "Could not fetch playlist or no tracks found.")
-            return
-        await send_msg(ws, "info", f"Playlist: {name} ({len(tracks)} tracks)")
-        import shutil as _shutil
-        _du = _shutil.disk_usage(MUSIC_DIR)
-        _free_gb = _du.free / (1024**3)
-        _total_sec = sum(t.get("duration", 0) for t in tracks)
-        _est_mb = _total_sec * FLAC_MB_PER_SEC
-        _est_gb = _est_mb / 1024
-        await send_msg(ws, "info", f"Estimated size: ~{_est_gb:.1f} GB | Free space: {_free_gb:.0f} GB")
-        if _est_gb > _free_gb:
-            await send_msg(ws, "error", f"Not enough space! Need ~{_est_gb:.1f} GB but only {_free_gb:.0f} GB free.")
-            return
-        ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
-        if not ans.lower().startswith("y"):
-            await send_msg(ws, "info", "Cancelled.")
-            return
-
-        track_names = [f"{t['artist']} - {t['name']}" for t in tracks]
-        urls = [f"https://www.deezer.com/track/{t['id']}" for t in tracks]
-        success = 0
-        failed = 0
-        await send_msg(ws, "info", f"Downloading {len(urls)} tracks one by one...")
-        for i, url in enumerate(urls, 1):
-            await send_msg(ws, "info", f"[{i}/{len(urls)}] {track_names[i-1]}")
-            try:
-                code = await run_rip_url(url, lambda t, m: send_msg(ws, t, m),
-                                         config_path=session["config_path"])
-                if code == 0:
-                    success += 1
-                else:
-                    failed += 1
-            except Exception:
-                failed += 1
-
-        safe, count = await loop.run_in_executor(
-            None, lambda: _create_navidrome_playlist(ws, name, track_names)
-        )
-        await send_msg(ws, "success", f"Playlist created: {safe} ({count} tracks)")
-        await send_msg(ws, "success" if failed == 0 else "info",
-            f"DONE. {success} downloaded, {failed} failed.")
-        await trigger_navidrome_rescan(ws)
-        await make_playlists_public(ws, expected_name=safe)
-    else:
+    if "/artist/" in clean and _job_source(session) == "deezer":
+        # a whole discography: streamrip downloads it directly
         await send_msg(ws, "info", f"Downloading: {clean}")
-        code = await run_rip_url(clean, lambda t, m: send_msg(ws, t, m),
-                                 config_path=session["config_path"])
+        cfg = _source_config(session, "deezer")
+        try:
+            code = await run_rip_url(clean, lambda t, m: send_msg(ws, t, m), config_path=cfg)
+        finally:
+            Path(cfg).unlink(missing_ok=True)
         if code == 0:
             await send_msg(ws, "success", "Download complete.")
             await trigger_navidrome_rescan(ws)
         else:
             await send_msg(ws, "error", f"Download failed (exit code {code})")
+        return
+    # tracks, albums, playlists: song by song, so missing ones can come from another source
+    return await deezer_url_tracks(ws, session, clean)
 
 
 async def handle_spotify(ws, session, spotify_url: str):
@@ -1742,144 +1664,6 @@ async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -
     return True
 
 
-async def download_tracks_from_spotify(ws, session, tracks, playlist_name=None):
-    if _job_source(session) != "deezer":
-        return await download_tracks_alt(ws, session, tracks, playlist_name)
-    await send_msg(ws, "info", f"Matching {len(tracks)} tracks on Deezer...")
-    matched_urls = []
-    matched_names = []
-    failed = []
-    loop = asyncio.get_event_loop()
-
-    for i, t in enumerate(tracks, 1):
-        raw_artists = [a for a in t.get("artists", []) if a and a.strip()]
-        artist = ", ".join(raw_artists) if raw_artists else ""
-        title = t["name"]
-        isrc = t.get("isrc", "")
-
-        if not artist and " - " in title:
-            parts = title.split(" - ", 1)
-            if len(_clean_title(parts[1])) >= 3:
-                artist = parts[0].strip()
-                title = parts[1].strip()
-
-        if title.lower().endswith((".wav", ".mp3", ".flac", ".m4a")):
-            title = title.rsplit(".", 1)[0]
-
-        display = f"{artist or '?'} - {title}"
-        await send_msg(ws, "info", f"[{i}/{len(tracks)}] {display}")
-
-        if isrc:
-            dz = await loop.run_in_executor(None, deezer_search_by_isrc, isrc)
-            if dz:
-                await send_msg(ws, "info", f"    ISRC exact: {dz['artist']['name']} - {dz['title']}")
-                matched_urls.append(f"https://www.deezer.com/track/{dz['id']}")
-                matched_names.append(f"{dz['artist']['name']} - {dz['title']}")
-                await asyncio.sleep(0.2)
-                continue
-
-        if artist:
-            cands = await loop.run_in_executor(None, deezer_search_track, artist, title)
-        else:
-            cands = await loop.run_in_executor(None, deezer_search_api, f'track:"{title}"', 5)
-            if not cands:
-                cands = await loop.run_in_executor(None, deezer_search_api, title, 5)
-
-        if not cands:
-            await send_msg(ws, "error", "    not found on Deezer")
-            failed.append(display)
-            continue
-
-        best, score = find_best_match(cands, artist, title)
-
-        if score < MIN_MATCH_SCORE:
-            await send_msg(ws, "error", f"    uncertain - skipped (best: {best['artist']['name']} - {best['title']}, {score:.2f})")
-            failed.append(display)
-            continue
-
-        await send_msg(ws, "info", f"    match: {best['artist']['name']} - {best['title']} ({score:.2f})")
-        matched_urls.append(f"https://www.deezer.com/track/{best['id']}")
-        matched_names.append(f"{best['artist']['name']} - {best['title']}")
-        await asyncio.sleep(0.3)
-
-    if not matched_urls:
-        await send_msg(ws, "error", "Nothing to download.")
-        return
-
-    await send_msg(ws, "info", f"Checking {len(matched_urls)} tracks availability...")
-    import concurrent.futures
-
-    def _check_readable(url):
-        tid = url.split("/track/")[-1]
-        try:
-            api = f"https://api.deezer.com/track/{tid}"
-            req = urllib.request.Request(api, headers={"User-Agent": "streamrip-web/1.0"})
-            with urllib.request.urlopen(req, timeout=5) as r:
-                return json.loads(r.read().decode()).get("readable", True)
-        except Exception:
-            return True
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
-        results = list(ex.map(_check_readable, matched_urls))
-
-    clean_urls = []
-    skipped_urls = []
-    for url, ok in zip(matched_urls, results):
-        if ok:
-            clean_urls.append(url)
-        else:
-            skipped_urls.append(url)
-
-    await send_msg(ws, "info", f"{len(clean_urls)} downloadable, {len(skipped_urls)} unavailable (skipped)")
-
-    if clean_urls:
-        await send_msg(ws, "info", f"Downloading {len(clean_urls)} tracks...")
-        await run_rip_file(clean_urls, lambda t, m: send_msg(ws, t, m),
-                           config_path=session["config_path"])
-
-    await send_msg(ws, "success",
-        f"DONE. {len(clean_urls)} downloaded, {len(skipped_urls)} unavailable, {len(failed)} no match.")
-    if failed:
-        await send_msg(ws, "info", "No match tracks:")
-        for f in failed:
-            await send_msg(ws, "info", f"  - {f}")
-
-    if playlist_name:
-        all_audio = set(f for f in os.listdir(MUSIC_DIR) if f.endswith((".flac", ".mp3", ".m4a")))
-        playlist_entries = []
-        for name in matched_names:
-            found = None
-            for ext in (".flac", ".mp3", ".m4a"):
-                exact = f"{name}{ext}"
-                if exact in all_audio:
-                    found = exact
-                    break
-            if not found:
-                prefix = name[:20].lower()
-                for f in sorted(all_audio):
-                    if f.lower().startswith(prefix):
-                        found = f
-                        break
-            playlist_entries.append(found or f"{name}.flac")
-
-        safe_name = re.sub(r'\.(wav|mp3|flac|m4a|ogg)$', '', playlist_name, flags=re.IGNORECASE)
-        safe_name = re.sub(r'[/\\:*?"<>|]', '-', safe_name).strip()[:80]
-        if not safe_name:
-            safe_name = "playlist"
-        m3u_path = os.path.join(MUSIC_DIR, f"{safe_name}.m3u8")
-        with open(m3u_path, "w", encoding="utf-8") as f:
-            f.write("#EXTM3U\n")
-            for pf in playlist_entries:
-                title = pf.rsplit(".", 1)[0] if "." in pf else pf
-                f.write(f"#EXTINF:-1,{title}\n{pf}\n")
-        await send_msg(ws, "success", f"Playlist created: {safe_name} ({len(playlist_entries)} tracks)")
-
-    await trigger_navidrome_rescan(ws)
-    if playlist_name:
-        await make_playlists_public(ws, expected_name=safe_name)
-
-
-
 # ============================================================
 # Download sources: Deezer (default), Qobuz, Tidal, YouTube, SoundCloud
 # ============================================================
@@ -1890,12 +1674,23 @@ SOURCES = {
                    "needs": "Qobuz Studio/Sublime subscription (email + password)"},
     "tidal":      {"name": "Tidal",      "quality": "FLAC 16/44.1, up to 24-bit (HiFi Plus)",
                    "needs": "Tidal subscription (log in once: app Settings or `rip-stream --tidal-login`)"},
-    "youtube":    {"name": "YouTube",    "quality": "Opus/AAC ~128-160 kbps (lossy)",
+    "youtube":    {"name": "YouTube",    "quality": "lossy ~128-160 kbps, saved as MP3",
                    "needs": "nothing, free"},
-    "soundcloud": {"name": "SoundCloud", "quality": "MP3/Opus 128 kbps (lossy), Go+ tracks = 30 s preview",
+    "soundcloud": {"name": "SoundCloud", "quality": "lossy 128 kbps, saved as MP3, Go+ tracks = 30 s preview",
                    "needs": "nothing, free"},
 }
 AUDIO_EXTS = (".flac", ".mp3", ".m4a", ".opus", ".ogg", ".webm")
+
+# What ends up in the library: flac = lossless only (a lossy file is thrown away
+# and the next source is tried) · mp3 = MP3 320 everywhere · flac+mp3 = FLAC when
+# the source has it, else MP3 (YouTube / SoundCloud audio is converted to MP3).
+FORMATS = {"flac": "FLAC only", "mp3": "MP3 only", "flac+mp3": "FLAC + MP3"}
+DEFAULT_FORMAT = os.environ.get("DEFAULT_FORMAT", "flac+mp3").strip().lower()
+# A song not found / not available / not downloaded on the chosen source is
+# tried on the next one: your other services first, then YouTube, SoundCloud.
+FALLBACK = os.environ.get("FALLBACK", "1").strip().lower() not in ("0", "false", "no", "off")
+FALLBACK_ORDER = ("qobuz", "tidal", "deezer", "youtube", "soundcloud")
+LOSSY_ONLY = ("youtube", "soundcloud")
 
 
 def _toml_value(v):
@@ -1939,6 +1734,60 @@ def session_sources(config_path: str) -> dict:
 
 def _job_source(session) -> str:
     return (session or {}).get("source") or (DEFAULT_SOURCE if DEFAULT_SOURCE in SOURCES else "deezer")
+
+
+def _job_format(session) -> str:
+    f = ((session or {}).get("format") or DEFAULT_FORMAT).lower()
+    return f if f in FORMATS else "flac+mp3"
+
+
+def _job_fallback(session) -> bool:
+    v = (session or {}).get("fallback")
+    return FALLBACK if v is None else bool(v)
+
+
+def source_chain(session) -> list:
+    """Sources to try in order: the chosen one, then (fallback on) the others this
+    login can use. FLAC only leaves out YouTube and SoundCloud (lossy)."""
+    avail = session_sources(session["config_path"])
+    primary = _job_source(session)
+    order = [primary] + ([s for s in FALLBACK_ORDER if s != primary] if _job_fallback(session) else [])
+    flac = _job_format(session) == "flac"
+    return [s for s in order if avail.get(s) and not (flac and s in LOSSY_ONLY)]
+
+
+def _toml_get(content: str, section: str, key: str) -> str:
+    m = re.search(rf'(?ms)^\[{re.escape(section)}\][^\[]*?^{re.escape(key)}\s*=\s*"?([^"\n]*)"?', content)
+    return m.group(1).strip() if m else ""
+
+
+def _source_config(session, source: str) -> str:
+    """A copy of the session's streamrip config for this job: files go to MUSIC_DIR
+    (the folder checked afterwards), quality (and MP3 conversion for Tidal) per format."""
+    fmt = _job_format(session)
+    path = session["config_path"]
+    content = _toml_set(Path(path).read_text(encoding="utf-8"), "downloads", "folder", MUSIC_DIR)
+    def q(section, default):
+        v = _toml_get(content, section, "quality")
+        return int(v) if v.isdigit() else default
+    if fmt == "flac+mp3":  # the session's own quality
+        quality, convert = None, False
+    elif fmt == "flac":   # deezer 2 = FLAC · qobuz 2-4 = FLAC · tidal 2-3 = FLAC
+        quality = {"deezer": 2, "qobuz": max(q("qobuz", 3), 2), "tidal": max(q("tidal", 3), 2)}[source]
+        convert = False
+    else:               # deezer 1 / qobuz 1 = MP3 320 · Tidal has no MP3: FLAC converted to MP3 320
+        quality = {"deezer": 1, "qobuz": 1, "tidal": 2}[source]
+        convert = source == "tidal"
+    if quality is not None:
+        content = _toml_set(content, source, "quality", quality)
+    content = _toml_set(content, "conversion", "enabled", convert)
+    if convert:
+        content = _toml_set(content, "conversion", "codec", "MP3")
+        content = _toml_set(content, "conversion", "lossy_bitrate", 320)
+    out = f"{path[:-5] if path.endswith('.toml') else path}.{source}-{fmt.replace('+', '')}.toml"
+    Path(out).write_text(content, encoding="utf-8")
+    os.chmod(out, 0o600)
+    return out
 
 
 async def _sr_client(source: str, config_path: str):
@@ -2045,7 +1894,8 @@ def _yt_search(source: str, artist: str, title: str) -> list:
             continue  # SoundCloud Go+ tracks only give a 30 s preview
         tr = _ytdlp_entry_to_track(e)
         channel = (e.get("channel") or e.get("uploader") or "")
-        cand = {"id": url, "title": tr["name"], "artist": {"name": (tr["artists"] or [channel])[0]}}
+        c_artist, c_title = _split_artist_title(tr)  # "joji - thom" → joji / thom, not the uploader
+        cand = {"id": url, "title": c_title, "artist": {"name": c_artist or channel}}
         score = find_best_match([cand], artist, title)[1]
         if score >= MIN_MATCH_SCORE:
             bonus = 0.06 if channel.endswith("- Topic") else 0
@@ -2063,7 +1913,7 @@ def _safe_filename(s: str) -> str:
     return re.sub(r'[/\\:*?"<>|]', "", s).strip()[:150] or "track"
 
 
-async def _yt_download(ws, url: str, artist: str, title: str, album: str = ""):
+async def _yt_download(ws, url: str, artist: str, title: str, album: str = "", mp3: bool = False):
     """Download one song with yt-dlp into MUSIC_DIR and tag it. Returns the file name or None."""
     base = _safe_filename(f"{artist} - {title}" if artist else title)
     for ext in AUDIO_EXTS:
@@ -2071,6 +1921,7 @@ async def _yt_download(ws, url: str, artist: str, title: str, album: str = ""):
             await send_msg(ws, "info", "    already downloaded")
             return base + ext
     cmd = [YTDLP_BIN, "-f", "bestaudio/best", "-x", "--no-playlist", "--no-progress",
+           *(["--audio-format", "mp3", "--audio-quality", "0"] if mp3 else []),
            "--embed-metadata", "--print", "after_move:filepath",
            "-o", os.path.join(MUSIC_DIR, base + ".%(ext)s"), url]
     proc = await asyncio.create_subprocess_exec(
@@ -2123,101 +1974,240 @@ def _write_m3u(names, playlist_name):
     return safe_name, len(entries)
 
 
-async def download_tracks_alt(ws, session, tracks, playlist_name=None):
-    """Same as the Deezer pipeline, but matches and downloads on another source."""
-    source = _job_source(session)
+def _audio_files() -> set:
+    try:
+        return {f for f in os.listdir(MUSIC_DIR) if f.lower().endswith(AUDIO_EXTS)}
+    except OSError:
+        return set()
+
+
+def _match_file(name: str, files) -> str:
+    """The file written for "Artist - Title" (names get sanitized / truncated on disk)."""
+    for ext in AUDIO_EXTS:
+        if name + ext in files:
+            return name + ext
+    want = _norm(name)
+    if len(want) < 3:
+        return None
+    near = None
+    for f in sorted(files):
+        stem = _norm(f.rsplit(".", 1)[0])
+        if stem == want:
+            return f
+        if near is None and min(len(stem), len(want)) >= 12 and (stem.startswith(want[:40]) or want.startswith(stem)):
+            near = f
+    return near
+
+
+async def _match_track(source: str, client, t: dict):
+    """(track id, "Artist - Title" as it will be named, score) on Deezer / Qobuz / Tidal, or None."""
+    loop = asyncio.get_event_loop()
+    artist, title = _split_artist_title(t)
+    isrc = (t.get("isrc") or "").upper()
+    if source == "deezer":
+        if t.get("dz_id"):
+            return t["dz_id"], f"{artist} - {title}", 1.0
+        if isrc:
+            dz = await loop.run_in_executor(None, deezer_search_by_isrc, isrc)
+            if dz:
+                return dz["id"], f"{dz['artist']['name']} - {dz['title']}", 1.0
+        if artist:
+            cands = await loop.run_in_executor(None, deezer_search_track, artist, title)
+        else:
+            cands = (await loop.run_in_executor(None, deezer_search_api, f'track:"{title}"', 5)
+                     or await loop.run_in_executor(None, deezer_search_api, title, 5))
+    else:
+        cands = []
+        if isrc:
+            exact = [c for c in await _sr_search(client, source, isrc) if (c.get("isrc") or "").upper() == isrc]
+            if exact:
+                c = exact[0]
+                return c["id"], f"{c['artist']['name']} - {c['title']}", 1.0
+        cands = await _sr_search(client, source, f"{artist} {title}".strip())
+    if not cands:
+        return None
+    best, score = find_best_match(cands, artist, title)
+    if score < MIN_MATCH_SCORE:
+        return None
+    return best["id"], f"{best['artist']['name']} - {best['title']}", score
+
+
+def _deezer_readable(tid) -> bool:
+    try:
+        req = urllib.request.Request(f"https://api.deezer.com/track/{tid}", headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.loads(r.read().decode()).get("readable", True)
+    except Exception:
+        return True
+
+
+async def _download_on(ws, session, source: str, items, first: bool, total: int, fmt: str) -> dict:
+    """Match and download `items` [(index, track, display)] on one source.
+    Returns {index: file name} for the songs now in MUSIC_DIR."""
     label = SOURCES[source]["name"]
     loop = asyncio.get_event_loop()
-    await send_msg(ws, "info", f"Source: {label} ({SOURCES[source]['quality']})")
-    await send_msg(ws, "info", f"Matching {len(tracks)} tracks on {label}...")
+    got = {}
 
-    client = None
-    if source in ("qobuz", "tidal"):
-        if not session_sources(session["config_path"]).get(source):
-            await send_msg(ws, "error", f"{label} isn't connected: add your account in the app (Settings → Sources).")
-            return
-        try:
-            client = await _sr_client(source, session["config_path"])
-        except Exception as e:
-            await send_msg(ws, "error", f"{label} login failed ({e.__class__.__name__}): reconnect it in Settings → Sources.")
-            return
+    def line(i, display):  # "[3/12] ..." drives the app's progress; later passes don't reset it
+        return f"[{i + 1}/{total}] {display}" if first else f"{label}: {display}"
 
-    urls, names, failed, downloaded = [], [], [], 0
-    try:
-        for i, t in enumerate(tracks, 1):
+    if source in LOSSY_ONLY:  # YouTube / SoundCloud through yt-dlp, one song at a time
+        host = "soundcloud.com" if source == "soundcloud" else "youtu"
+        for i, t, display in items:
+            await send_msg(ws, "info", line(i, display))
             artist, title = _split_artist_title(t)
-            display = f"{artist or '?'} - {title}"
-            await send_msg(ws, "info", f"[{i}/{len(tracks)}] {display}")
-
-            if client is not None:
-                best, score = None, 0.0
-                isrc = t.get("isrc", "")
-                if isrc:
-                    cands = await _sr_search(client, source, isrc)
-                    exact = [c for c in cands if (c.get("isrc") or "").upper() == isrc.upper()]
-                    if exact:
-                        best, score = exact[0], 1.0
-                if best is None:
-                    cands = await _sr_search(client, source, f"{artist} {title}".strip())
-                    if cands:
-                        best, score = find_best_match(cands, artist, title)
-                if best is None or score < MIN_MATCH_SCORE:
-                    await send_msg(ws, "error", f"    not found on {label}")
-                    failed.append(display)
-                    continue
-                await send_msg(ws, "info", f"    match: {best['artist']['name']} - {best['title']} ({score:.2f})")
-                urls.append(_sr_track_url(source, best["id"]))
-                names.append(f"{best['artist']['name']} - {best['title']}")
-                continue
-
-            # YouTube / SoundCloud through yt-dlp, one song at a time
-            host = "soundcloud.com" if source == "soundcloud" else "youtu"
-            if host in (t.get("url") or ""):
+            if first and host in (t.get("url") or ""):
                 hits = [(t["url"], display, 1.0)]
             else:
                 hits = await loop.run_in_executor(None, _yt_search, source, artist, title)
             if not hits:
                 await send_msg(ws, "error", f"    not found on {label}")
-                failed.append(display)
                 continue
-            fname = None
             for url, disp, score in hits[:3]:  # next best if one is blocked (DRM, region...)
                 await send_msg(ws, "info", f"    match: {disp} ({score:.2f})")
-                fname = await _yt_download(ws, url, artist, title, t.get("album", ""))
+                fname = await _yt_download(ws, url, artist, title, t.get("album", ""), mp3=True)
                 if fname:
+                    got[i] = fname
                     break
-            if fname:
-                downloaded += 1
-                names.append(fname.rsplit(".", 1)[0])
-            else:
-                failed.append(display)
+        return got
+
+    client = None
+    if source != "deezer":
+        try:
+            client = await _sr_client(source, session["config_path"])
+        except Exception as e:
+            await send_msg(ws, "error", f"{label} login failed ({e.__class__.__name__}): reconnect it in Settings → Sources.")
+            return got
+    matched = []  # (index, url, name)
+    try:
+        for i, t, display in items:
+            await send_msg(ws, "info", line(i, display))
+            try:
+                m = await _match_track(source, client, t)
+            except Exception as e:
+                m = None
+                await send_msg(ws, "error", f"    {label} search failed ({e.__class__.__name__})")
+            if not m:
+                await send_msg(ws, "error", f"    not found on {label}")
+                continue
+            tid, name, score = m
+            await send_msg(ws, "info", f"    match: {name} ({score:.2f})")
+            url = f"https://www.deezer.com/track/{tid}" if source == "deezer" else _sr_track_url(source, tid)
+            matched.append((i, url, name))
+            await asyncio.sleep(0.2)
     finally:
         if client is not None:
             await client.session.close()
 
-    if urls:
-        await send_msg(ws, "info", f"Downloading {len(urls)} tracks from {label}...")
-        await run_rip_file(urls, lambda t, m: send_msg(ws, t, m), config_path=session["config_path"])
-        downloaded = len(urls)
+    if source == "deezer" and matched:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+            ok = list(ex.map(_deezer_readable, [u.rsplit("/", 1)[-1] for _, u, _ in matched]))
+        for (i, _, name), r in zip(matched, ok):
+            if not r:
+                await send_msg(ws, "error", f"    {name}: not available on Deezer")
+        matched = [m for m, r in zip(matched, ok) if r]
+    if not matched:
+        return got
+
+    before = _audio_files()
+    cfg = await loop.run_in_executor(None, _source_config, session, source)
+    await send_msg(ws, "info", f"Downloading {len(matched)} tracks from {label}...")
+    try:
+        await run_rip_file([u for _, u, _ in matched], lambda t, m: send_msg(ws, t, m), config_path=cfg)
+    finally:
+        Path(cfg).unlink(missing_ok=True)
+    new = _audio_files() - before
+    for i, _, name in matched:
+        f = _match_file(name, new) or _match_file(name, before)
+        if f and fmt == "flac" and not f.lower().endswith(".flac"):
+            if f in new:  # never touch what was already in the library
+                Path(MUSIC_DIR, f).unlink(missing_ok=True)
+            await send_msg(ws, "error", f"    {name}: {label} only gave {f.rsplit('.', 1)[-1].upper()} (FLAC only)")
+            continue
+        if f:
+            got[i] = f
+        else:
+            await send_msg(ws, "error", f"    {name}: download failed on {label}")
+    return got
+
+
+async def download_tracks(ws, session, tracks, playlist_name=None):
+    """Every list of songs (playlist, album, track) goes through here: matched and
+    downloaded on the chosen source, then the ones still missing on the next source."""
+    fmt = _job_format(session)
+    chain = source_chain(session)
+    primary = _job_source(session)
+    if not chain:
+        if fmt == "flac":
+            await send_msg(ws, "error", "FLAC only: connect Deezer, Qobuz or Tidal (Settings → Sources), "
+                                        "YouTube and SoundCloud have no FLAC.")
+        else:
+            await send_msg(ws, "error", f"{SOURCES[primary]['name']} isn't connected (Settings → Sources).")
+        return
+    first = SOURCES[chain[0]]["name"]
+    if chain[0] != primary:
+        why = "has no FLAC" if (fmt == "flac" and primary in LOSSY_ONLY) else "isn't connected"
+        await send_msg(ws, "info", f"{SOURCES[primary]['name']} {why}: using {first}.")
+    await send_msg(ws, "info", f"Source: {first} ({SOURCES[chain[0]]['quality']}) · {FORMATS[fmt]}"
+                   + (f" · then {', '.join(SOURCES[s]['name'] for s in chain[1:])}" if len(chain) > 1 else ""))
+    await send_msg(ws, "info", f"Matching {len(tracks)} tracks on {first}...")
+
+    displays = []
+    for t in tracks:
+        artist, title = _split_artist_title(t)
+        displays.append(f"{artist or '?'} - {title}")
+    files = [None] * len(tracks)
+    per_source = {}
+    todo = list(range(len(tracks)))
+    tried = []
+    for n, source in enumerate(chain):
+        if not todo:
+            break
+        if n:
+            await send_msg(ws, "info", f"Trying {SOURCES[source]['name']} for {len(todo)} song(s) "
+                                       f"missing on {', '.join(tried)}...")
+        got = await _download_on(ws, session, source, [(i, tracks[i], displays[i]) for i in todo],
+                                 n == 0, len(tracks), fmt)
+        for i, f in got.items():
+            files[i] = f
+        if got:
+            per_source[SOURCES[source]["name"]] = len(got)
+        tried.append(SOURCES[source]["name"])
+        todo = [i for i in todo if files[i] is None]
+
+    failed = [displays[i] for i in todo]
+    downloaded = len(tracks) - len(todo)
     if not downloaded:
         await send_msg(ws, "error", "Nothing to download.")
-        if failed:
-            await send_msg(ws, "info", "No match tracks:")
-            for f in failed:
-                await send_msg(ws, "info", f"  - {f}")
-        return
-    await send_msg(ws, "success", f"DONE. {downloaded} downloaded, 0 unavailable, {len(failed)} no match.")
+    else:
+        if len(per_source) > 1 or first not in per_source:
+            await send_msg(ws, "info", "From " + " · ".join(f"{k}: {v}" for k, v in per_source.items()))
+        await send_msg(ws, "success", f"DONE. {downloaded} downloaded, 0 unavailable, {len(failed)} no match.")
     if failed:
         await send_msg(ws, "info", "No match tracks:")
         for f in failed:
             await send_msg(ws, "info", f"  - {f}")
+        avail = session_sources(session["config_path"])
+        if fmt == "flac" and _job_fallback(session) and any(avail.get(s) for s in LOSSY_ONLY):
+            await send_msg(ws, "info", "FLAC only: YouTube and SoundCloud were skipped (no FLAC). "
+                                       "Choose FLAC + MP3 to get the rest from them.")
+        elif not _job_fallback(session) and len([s for s in FALLBACK_ORDER if avail.get(s)]) > 1:
+            await send_msg(ws, "info", "Other sources were not tried (fallback is off: app Settings → “Try other sources”, CLI without --no-fallback).")
+    if not downloaded:
+        return
     safe = None
     if playlist_name:
-        safe, count = _write_m3u(names, playlist_name)
+        safe, count = _write_m3u([f.rsplit(".", 1)[0] for f in files if f], playlist_name)
         await send_msg(ws, "success", f"Playlist created: {safe} ({count} tracks)")
     await trigger_navidrome_rescan(ws)
     if safe:
         await make_playlists_public(ws, expected_name=safe)
+
+
+# every caller: one pipeline for all sources
+download_tracks_from_spotify = download_tracks
+download_tracks_alt = download_tracks
 
 
 def deezer_api(path: str):
@@ -2230,13 +2220,14 @@ def deezer_api(path: str):
 
 
 def _dz_track(t: dict, album: str = "") -> dict:
-    return {"name": t.get("title", ""), "artists": [(t.get("artist") or {}).get("name", "")],
+    return {"name": t.get("title", ""), "artists": [(t.get("artist") or {}).get("name", "")], "dz_id": t.get("id"),
             "isrc": t.get("isrc", ""), "duration": t.get("duration", 0),
             "album": album or (t.get("album") or {}).get("title", "")}
 
 
-async def deezer_url_other_source(ws, session, url: str):
-    """A Deezer link (or Deezer album/artist found by name) downloaded from another source."""
+async def deezer_url_tracks(ws, session, url: str):
+    """A Deezer track / album / playlist (or an artist, on another source) as a list of
+    songs: Deezer ids are kept, so Deezer downloads them as they are."""
     loop = asyncio.get_event_loop()
     m = re.search(r"deezer\.com/(?:[a-z]{2}/)?(track|album|playlist|artist)/(\d+)", url)
     if not m:
@@ -2254,8 +2245,19 @@ async def deezer_url_other_source(ws, session, url: str):
         await download_tracks_alt(ws, session, tracks)
     elif kind == "playlist":
         name, pl = await loop.run_in_executor(None, deezer_get_playlist_info, did)
-        tracks = [{"name": t["name"], "artists": [t["artist"]], "isrc": "", "duration": t["duration"]} for t in pl]
+        if not pl:
+            await send_msg(ws, "error", "Could not fetch playlist or no tracks found.")
+            return
+        tracks = [{"name": t["name"], "artists": [t["artist"]], "isrc": "", "duration": t["duration"],
+                   "dz_id": t["id"]} for t in pl]
         await send_msg(ws, "info", f"Playlist: {name} ({len(tracks)} tracks)")
+        import shutil as _shutil
+        free_gb = _shutil.disk_usage(MUSIC_DIR).free / 1024 ** 3
+        est_gb = sum(t["duration"] for t in tracks) * FLAC_MB_PER_SEC / 1024
+        await send_msg(ws, "info", f"Estimated size: ~{est_gb:.1f} GB | Free space: {free_gb:.0f} GB")
+        if est_gb > free_gb:
+            await send_msg(ws, "error", f"Not enough space! Need ~{est_gb:.1f} GB but only {free_gb:.0f} GB free.")
+            return
         await download_tracks_alt(ws, session, tracks, playlist_name=name)
     else:
         ar = await loop.run_in_executor(None, deezer_api, f"artist/{did}")
@@ -2672,7 +2674,8 @@ async def _job_worker():
         CURRENT_JOB.set(job)
         task = asyncio.create_task(handle_input(
             sink, {"config_path": job["config_path"], "user": job["user"],
-                   "source": job.get("source", "deezer")}, job["input"]))
+                   "source": job.get("source", "deezer"), "format": job.get("format"),
+                   "fallback": job.get("fallback")}, job["input"]))
         job["_task"] = task
         try:
             await task
@@ -2719,6 +2722,8 @@ class JobRequest(BaseModel):
     input: str
     public: bool = True
     source: str = ""   # empty = DEFAULT_SOURCE
+    format: str = ""   # flac | mp3 | flac+mp3, empty = DEFAULT_FORMAT
+    fallback: Optional[bool] = None   # try other sources for missing songs, None = FALLBACK
 
 
 @app.post("/api/jobs")
@@ -2736,6 +2741,9 @@ async def create_job(req: JobRequest, request: Request):
         raise HTTPException(400, detail=f"unknown source {source} ({', '.join(SOURCES)})")
     if not session_sources(sess["config_path"]).get(source):
         raise HTTPException(400, detail=f"{SOURCES[source]['name']} isn't connected (Settings → Sources)")
+    fmt = (req.format or DEFAULT_FORMAT).lower().replace(" ", "")
+    if fmt not in FORMATS:
+        raise HTTPException(400, detail=f"unknown format {req.format} ({', '.join(FORMATS)})")
     if JOB_QUEUE is None:
         JOB_QUEUE = asyncio.Queue()
         asyncio.create_task(_job_worker())
@@ -2747,6 +2755,7 @@ async def create_job(req: JobRequest, request: Request):
         "log": [], "created": time.time(), "updated": time.time(),
         "started": None, "finished": None,
         "public": req.public, "paused": False, "source": source,
+        "format": fmt, "fallback": FALLBACK if req.fallback is None else req.fallback,
     }
     JOBS[job["id"]] = job
     await JOB_QUEUE.put(job["id"])
