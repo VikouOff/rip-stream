@@ -18,8 +18,11 @@ Works with Spotify, Deezer, Apple Music, Tidal, Qobuz, YouTube / YouTube Music,
 SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music and short links.
 Ctrl-C cancels the job. Config: ~/.config/streamrip-cli.json (docs/CLI.md).
 
-If the command is named `install`, anything that is not a music link is
-passed to the real coreutils `install` (so `install -m 755 a b` still works).
+If the command is named `install`, music (a link from any app, an app's share
+text, or "Artist - Title") is ripped and everything else goes to the real
+coreutils `install`, so `install -m 755 a b` still works. The rule: a music
+link anywhere in the arguments, or no options and no argument is an existing
+file (coreutils would only fail on those anyway).
 """
 import json
 import os
@@ -45,9 +48,21 @@ URL_RE = re.compile(
     r"spotify\.com|spotify\.link|deezer\.com|deezer\.page\.link|dzr\.page\.link|"
     r"music\.apple\.com|tidal\.com|qobuz\.com|youtube\.com|youtu\.be|"
     r"soundcloud\.com|on\.soundcloud\.com|bandcamp\.com|shazam\.com|last\.fm|"
-    r"music\.amazon\.[a-z.]+|amazon\.[a-z.]+/music)",
+    r"music\.amazon\.[a-z.]+|amazon\.[a-z.]+/music|amzn\.to|"
+    r"lnk\.to|[a-z0-9-]+\.lnk\.to|shz\.am|tidal\.link|link\.deezer\.com)",
     re.IGNORECASE,
 )
+URL_ANYWHERE = re.compile(URL_RE.pattern.replace("^spotify:|^https?://", r"\bspotify:|https?://"), re.IGNORECASE)
+
+
+def is_music(args):
+    """When named `install`: is this a rip (True) or a coreutils call (False)?"""
+    if any(URL_ANYWHERE.search(a) for a in args):
+        return True                 # a link, or an app's share text containing one
+    if not args or any(a.startswith("-") and a != "-" for a in args):
+        return False                # install -m 755 …, install -d …, --help
+    # plain words: music unless one of them is a real file / folder
+    return not any(os.path.lexists(a) for a in args)
 
 C = {
     "info": "\033[36m", "success": "\033[1;32m", "error": "\033[1;31m",
@@ -286,8 +301,8 @@ def main():
         else:
             rest.append(a)
         i += 1
-    if as_install and not action and (not rest or not URL_RE.match(rest[0].strip())):
-        # Named `install`: anything that is not a music link goes to coreutils.
+    if as_install and not action and not is_music(rest):
+        # Named `install`: anything that is not music goes to coreutils.
         os.execv(REAL_INSTALL, ["install"] + args)
     if not action and (not rest or rest[0] in ("-h", "--help")):
         print(__doc__)
@@ -307,7 +322,7 @@ def main():
             # log in again so the server session picks the tokens up
             save_token(api_login(conf))
             return
-        text = rest[0] if as_install else " ".join(rest)
+        text = " ".join(rest)
         text = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", text.strip())
         ok = drive(token, text, source)
     except KeyboardInterrupt:

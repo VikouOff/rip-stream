@@ -102,8 +102,19 @@ don't log in again.
 
 ## Naming it `install`
 
-With `--cli-name install`, `install <music link>` rips, and **anything else is
-passed to the real coreutils `install`**, so `install -m 755 file /dest` and
-package scripts keep working. In this mode only links are accepted, not plain
-`Artist - Title` text. `/usr/local/bin` must come before `/usr/bin` in `PATH`
+With `--cli-name install`, everything a music app shares works, and **anything
+else is passed to the real coreutils `install`**, so `install -m 755 file /dest`
+and package scripts keep working.
+
+| You type | Goes to |
+|---|---|
+| `install https://open.spotify.com/track/…` (any app's link, short links too) | Rip Stream |
+| `install "Check out … on Amazon Music https://music.amazon.com/…"` (share text) | Rip Stream |
+| `install "Daft Punk - One More Time"` or `install One More Time by Daft Punk` | Rip Stream |
+| `install -m 755 a /usr/local/bin/a`, `install -d dir`, `install --help` | coreutils |
+| `install a b` where `a` is an existing file | coreutils |
+
+The rule: a music link anywhere in the arguments → rip. Otherwise, no options
+and no argument that is an existing file → rip (coreutils would only fail on
+that). Anything else → coreutils. `/usr/local/bin` must come before `/usr/bin` in `PATH`
 (the default on Debian, Ubuntu, Fedora and Arch).
