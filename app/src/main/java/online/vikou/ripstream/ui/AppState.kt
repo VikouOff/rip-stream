@@ -114,6 +114,37 @@ class AppState(private val context: Context) {
         }
     }
 
+    /** Suggested playlist server address: the build default, else Navidrome's port on Lidarr's host. */
+    fun suggestedPlaylistServer(): String = online.vikou.ripstream.BuildConfig.NAVIDROME_WEB.ifBlank {
+        runCatching { java.net.URL(prefs.settings.value.lidarrUrl).let { "${it.protocol}://${it.host}:4533" } }.getOrDefault("http://")
+    }
+
+    /** Lidarr mode: checks the Subsonic login, saves it and rebuilds the playlists already shared. */
+    suspend fun connectPlaylistServer(url: String, user: String, password: String): String? = withContext(Dispatchers.IO) {
+        val clean = url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        try {
+            val name = online.vikou.ripstream.lidarr.Subsonic(clean, user.trim(), password).ping()
+            prefs.plPassword = password
+            prefs.update { it.copy(plUrl = clean, plUser = user.trim(), plServer = name) }
+            LidarrJobs.all(context).filter { it.kind == "playlist" && it.songs.isNotEmpty() }
+                .forEach { LidarrJobs.save(context, it.copy(plDone = -1, plError = "")) }
+            online.vikou.ripstream.lidarr.LidarrWatchWorker.start(context)
+            refresh()
+            null
+        } catch (e: online.vikou.ripstream.lidarr.Subsonic.SubsonicException) {
+            if (e.code == 40) "Wrong username or password" else e.message
+        } catch (e: online.vikou.ripstream.lidarr.Net.HttpException) {
+            if (e.code == 404) "No Subsonic API at this address (Navidrome: the address you open in the browser)" else "Server: ${e.message}"
+        } catch (e: Exception) {
+            "Can't reach $clean (${e.message})"
+        }
+    }
+
+    fun disconnectPlaylistServer() {
+        prefs.plPassword = ""
+        prefs.update { it.copy(plUrl = "", plUser = "", plServer = "") }
+    }
+
     suspend fun loadLidarrOptions() = withContext(Dispatchers.IO) {
         runCatching {
             val l = lidarr()

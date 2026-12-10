@@ -19,7 +19,7 @@ Navidrome login, no Deezer ARL.
 | A shared **song** | That song | **Its album** (Lidarr only manages albums) |
 | A shared **album** | The album | The album |
 | A shared **artist** | Whole discography | The artist, monitored as you choose (all albums, latest, new releases only, or just added) |
-| A shared **playlist** | Every song + a Navidrome playlist | Every album the songs are on (no playlist file) |
+| A shared **playlist** | Every song + a Navidrome playlist | Every album the songs are on, and the playlist on your Navidrome if you [add it](#5-playlists-optional) |
 | How fast | Minutes | When Lidarr finds a release: minutes to days |
 
 ## 1. What you need
@@ -103,7 +103,43 @@ Already in Lidarr? It's just monitored and searched again, nothing is duplicated
 | New only | Monitor future albums | Nothing now, every new release later |
 | Just add | None | Artist in Lidarr, nothing monitored |
 
-## 5. Limits
+## 5. Playlists (optional)
+
+Lidarr has no playlists: it downloads the **albums** of a shared playlist. To
+also get the **playlist itself**, give the app the music server that plays
+Lidarr's folder: **Settings → Playlists**, then its address, username and
+password, then **Connect**. Navidrome works, and so does any server with the
+Subsonic API: Gonic, Airsonic, Ampache…
+
+<p align="center">
+  <img src="media/lidarr/07-playlists.png" width="230" alt="Settings, Playlists: Navidrome address, username, password">
+  <img src="media/lidarr/08-playlist-job.png" width="230" alt="Queue: Playlist, 4 of 6 songs so far">
+</p>
+
+| Field | Value |
+|---|---|
+| **Navidrome address** | what you open in the browser, e.g. `http://192.168.1.10:4533` or `https://music.example.com` |
+| **Username / Password** | your Navidrome login (encrypted on the phone, sent only to that server) |
+
+Then, for each shared playlist:
+
+1. Right away the playlist is created with the **same name**, holding the songs
+   your library already has, **in the shared order**.
+2. Each time Lidarr brings new tracks, the app finds the songs on the server
+   and adds them, still in order. The queue shows *Playlist: 4 of 6 songs so
+   far*.
+3. The music server needs to scan new files first. The app asks it to scan
+   (Navidrome: admin logins only), and checks again every 10 minutes for a
+   day after the last new tracks.
+
+Songs are matched on title and artist, without "feat." or "Remastered", and
+on the same album when there's a choice. A song with the same title by
+another artist is never used. The **Public playlists** switch
+(*Settings → When a link is shared*) decides who can see them on Navidrome.
+
+Playlists shared before you connected are filled in too.
+
+## 6. Limits
 
 - Lidarr manages **albums**: one song = its whole album. A song that only
   exists as a single is added as that single, if your metadata profile allows
@@ -111,7 +147,8 @@ Already in Lidarr? It's just monitored and searched again, nothing is duplicated
 - Lidarr knows what **MusicBrainz** knows: brand-new releases or SoundCloud-only
   remixes may not be there yet. They're listed under *Not found in Lidarr*.
 - **Playlists**: Spotify, Deezer, Apple Music and Tidal playlists work (each
-  album is added). YouTube playlists that aren't albums, Qobuz playlists and
+  album is added; the playlist itself goes to your music server, see
+  [Playlists](#5-playlists-optional)). YouTube playlists that aren't albums, Qobuz playlists and
   Amazon playlists can't be read without a login.
 - Lidarr's metadata server (api.lidarr.audio) sometimes answers slowly or with
   errors; the app retries, and a failed share can be shared again.

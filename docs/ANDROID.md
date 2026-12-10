@@ -135,6 +135,7 @@ app/src/main/
     lidarr/LinkResolver.kt reads a shared link on the phone: artist/album/song/playlist
     lidarr/Lidarr.kt       Lidarr API v1 client: find, add + monitor + search, progress
     lidarr/LidarrJobs.kt   Lidarr-mode job list and the 15-minute "it's done" check
+    lidarr/Subsonic.kt     Navidrome/Subsonic client: rebuilds shared playlists in Lidarr mode
     ui/AppState.kt         UI state, refresh loop
     ui/Screens.kt          Connect, Home, Queue, Settings screens
     ui/Components.kt       buttons, fields, toggles, dot-grid, icons

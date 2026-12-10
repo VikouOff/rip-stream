@@ -377,7 +377,11 @@ object LinkResolver {
         .replace("&", "and").replace(Regex("[^a-z0-9]"), "")
 
     private val VERSION = Regex("\\s*[(\\[][^)\\]]*(remaster|version|mono|stereo|edit|mix|live|feat|ft\\.)[^)\\]]*[)\\]]|\\s+-\\s+(\\d{4}\\s+)?remaster.*$", RegexOption.IGNORE_CASE)
-    private val NOT_ORIGINAL = Regex("remix|live|karaoke|instrumental|acoustic|sped up|slowed|tribute|cover|made famous|in the style", RegexOption.IGNORE_CASE)
+    /** "Song (feat. X) - 2011 Remaster" → "Song" */
+    fun cleanTitle(s: String): String = s.replace(VERSION, "")
+        .replace(Regex("\\s*[(\\[]?\\b(feat\\.?|ft\\.|featuring)\\s[^)\\]]*[)\\]]?", RegexOption.IGNORE_CASE), "").trim()
+
+    private val NOT_ORIGINAL =Regex("remix|live|karaoke|instrumental|acoustic|sped up|slowed|tribute|cover|made famous|in the style", RegexOption.IGNORE_CASE)
 
     /** The album a song is on, via Deezer's public search: the original album, not a remix/live/karaoke one. */
     fun albumOf(song: Song): Pair<String, String>? {

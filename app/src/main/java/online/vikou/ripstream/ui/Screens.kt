@@ -503,7 +503,7 @@ fun SettingsScreen(state: AppState) {
                 Toggle("Notify when done", "Including when the playlist is ready", s.notify) { v -> update { it.copy(notify = v) } }
                 Divider()
                 Toggle("Wi-Fi only", "Hold shares until you're on Wi-Fi", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } }
-                if (!state.lidarrMode) {
+                if (!state.lidarrMode || s.plUrl.isNotBlank()) {
                     Divider()
                     Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
                 }
@@ -606,6 +606,58 @@ fun LidarrSection(state: AppState) {
         else -> "The artist is added to Lidarr, nothing is downloaded."
     } + " Songs and albums always download their album; a playlist adds every album it contains.",
         Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
+    PlaylistServerSection(state)
+}
+
+/** Lidarr has no playlists: the app rebuilds shared playlists on the Subsonic server (Navidrome…) that plays Lidarr's music. */
+@Composable
+private fun PlaylistServerSection(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    val scope = rememberCoroutineScope()
+    SectionLabel("Playlists")
+    if (s.plUrl.isNotBlank()) {
+        Card(padding = 0.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(P.fg, 8.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        T("${s.plServer.ifBlank { "Music server" }} · ${s.plUser}", Type.body)
+                        T(s.plUrl.removePrefix("http://").removePrefix("https://"), Type.small.copy(fontSize = 12.sp), P.muted)
+                    }
+                }
+                Divider()
+                Box(Modifier.fillMaxWidth().clickable(role = Role.Button) { state.disconnectPlaylistServer() }.padding(16.dp)) {
+                    T("Disconnect", Type.body, P.accent)
+                }
+            }
+        }
+        T("Shared playlists are created there with the same name and order, and filled in as Lidarr's albums arrive.",
+            Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
+        return
+    }
+    var url by remember { mutableStateOf(state.suggestedPlaylistServer()) }
+    var user by remember { mutableStateOf("") }
+    var pw by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    Card(padding = 0.dp) {
+        Column {
+            Field("Navidrome address", url, { url = it }, mono = true)
+            Divider()
+            Field("Username", user, { user = it })
+            Divider()
+            Field("Password", pw, { pw = it }, secret = true)
+        }
+    }
+    T("Lidarr has no playlists. Add the music server that plays Lidarr's folder (Navidrome, or any Subsonic server: Gonic, Airsonic, Ampache…) " +
+        "and shared playlists are rebuilt there, in order, as the albums arrive. Optional; the password stays encrypted on this phone.",
+        Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp, bottom = 10.dp))
+    if (err != null) T(err!!, Type.small, P.accent, Modifier.padding(bottom = 10.dp))
+    PillButton(if (busy) "Checking…" else "Connect", {
+        busy = true; err = null
+        scope.launch { err = state.connectPlaylistServer(url, user, pw); busy = false; if (err == null) pw = "" }
+    }, enabled = !busy && url.length > 8 && user.isNotBlank() && pw.isNotBlank(), filled = false)
 }
 
 @Composable

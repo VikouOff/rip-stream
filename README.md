@@ -9,7 +9,8 @@ builds the playlist, and your phone tells you when it's ready.
 
 **Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen,
 paste your Lidarr address and API key: no Rip Stream server needed. Shared
-links are added to Lidarr, which downloads them. Guide: [docs/LIDARR.md](docs/LIDARR.md).
+links are added to Lidarr, which downloads them, and shared playlists are rebuilt on
+your Navidrome. Guide: [docs/LIDARR.md](docs/LIDARR.md).
 APK: [Releases](https://github.com/VikouOff/rip-stream/releases/latest).
 
 <p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: home, queue, sources, dark mode"></p>
@@ -85,7 +86,7 @@ from a blank server to the first download.
 | Doc | What's in it |
 |---|---|
 | [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), installer questions and settings menu, Deezer ARL, Spotify keys, first rip |
-| [docs/LIDARR.md](docs/LIDARR.md) | Use the app with your Lidarr instead of a Rip Stream server: API key, connect, what each link adds, with screenshots |
+| [docs/LIDARR.md](docs/LIDARR.md) | Use the app with your Lidarr instead of a Rip Stream server: API key, connect, what each link adds, playlists on Navidrome, with screenshots |
 | [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist) and the test results |
 | [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; what needs a subscription; what's impossible (DRM) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |

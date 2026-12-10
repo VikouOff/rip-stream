@@ -113,15 +113,15 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
             if (job.status == "running")
                 runCatching { setForeground(foreground(progressNotification(null, job.title, job.current, job.done, job.total, false))) }
             delay(10_000)
-            job = LidarrJobs.refresh(lidarr, job).also { LidarrJobs.save(applicationContext, it) }
+            job = LidarrJobs.refreshOne(applicationContext, lidarr, job.id) ?: break
         }
         JobIds.remove(applicationContext, id.toString())
         if (job.status == "done") {
             notifyLidarrDone(applicationContext, job); LidarrJobs.save(applicationContext, job.copy(notified = true))
         } else {
             notifyLidarr(applicationContext, job, failed = false)
-            LidarrWatchWorker.start(applicationContext)
         }
+        LidarrWatchWorker.start(applicationContext)   // follows the download / the playlist; stops itself
         Result.success()
     }
 
@@ -212,14 +212,19 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
             val prefs = Prefs.get(c)
             if (!prefs.settings.value.notify) return
             val title = if (failed) "Couldn't add ${job.title.ifBlank { job.input.take(60) }}" else "${job.title} added to Lidarr"
-            val body = if (failed) job.error else listOf(job.summary, "Lidarr downloads it as soon as it finds a release.")
+            val plHint = if (job.kind == "playlist" && prefs.playlistServer == null)
+                "To also get the playlist, add your music server in Settings → Playlists." else ""
+            val body = if (failed) job.error else listOf(job.summary, "Lidarr downloads it as soon as it finds a release.", plHint)
                 .filter { it.isNotBlank() }.joinToString(". ")
             post(c, job.id.hashCode(), title, body, if (failed) null else prefs.settings.value.lidarrUrl)
         }
 
         fun notifyLidarrDone(c: Context, job: LJob) {
             if (!Prefs.get(c).settings.value.notify) return
-            post(c, job.id.hashCode(), "${job.title} is ready", job.summary.ifBlank { "In your library." },
+            val pl = if (job.songs.isNotEmpty() && job.playlistId.isNotBlank())
+                ". Playlist: ${job.plCount} of ${job.songs.size} songs" +
+                    (if (job.plCount < job.songs.size) " (more are added as your music server scans them)" else "") else ""
+            post(c, job.id.hashCode(), "${job.title} is ready", job.summary.ifBlank { "In your library." } + pl,
                 Prefs.get(c).settings.value.lidarrUrl)
         }
 

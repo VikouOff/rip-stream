@@ -38,13 +38,26 @@ data class LJob(
     val missing: List<String> = emptyList(),
     val created: Double = System.currentTimeMillis() / 1000.0,
     val notified: Boolean = false,
+    /** Playlist shares: the songs (in order), their ids on the playlist server ("" = not there yet). */
+    val songs: List<Song> = emptyList(),
+    val songIds: List<String> = emptyList(),
+    val playlistId: String = "",
+    val plDone: Int = -1,          // Lidarr's track count at the last playlist sync
+    val plSynced: Double = 0.0,
+    val plError: String = "",
+    val doneAt: Double = 0.0,      // last time Lidarr brought new tracks
 ) {
+    val plCount get() = songIds.count { it.isNotEmpty() }
+
     val pending get() = status in listOf("queued", "running", "wanted")
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("input", input).put("kind", kind).put("title", title)
         .put("status", status).put("albumIds", JSONArray(albumIds)).put("artistId", artistId).put("done", done)
         .put("total", total).put("current", current).put("summary", summary).put("error", error)
         .put("missing", JSONArray(missing)).put("created", created).put("notified", notified)
+        .put("songs", JSONArray(songs.map { JSONObject().put("t", it.title).put("a", it.artist).put("al", it.album) }))
+        .put("songIds", JSONArray(songIds)).put("playlistId", playlistId).put("plDone", plDone)
+        .put("plSynced", plSynced).put("plError", plError).put("doneAt", doneAt)
 
     /** Same shape as a server job, so the Home / Queue screens show both. */
     fun toJob(): Job {
@@ -53,8 +66,15 @@ data class LJob(
         if (summary.isNotBlank()) log += LogLine("info", summary)
         if (error.isNotBlank()) log += LogLine("error", error)
         if (missing.isNotEmpty()) { log += LogLine("info", "No match tracks:"); missing.forEach { log += LogLine("info", "- $it") } }
+        val pl = when {
+            songs.isEmpty() -> ""
+            plError.isNotBlank() -> "Playlist: $plError"
+            playlistId.isNotBlank() -> "Playlist: $plCount of ${songs.size} songs" + if (plCount < songs.size) " so far" else ""
+            plSynced > 0 -> "Playlist: none of the songs are on your music server yet"
+            else -> "To also get the playlist: Settings → Playlists"
+        }
         return Job(id, input, if (status == "wanted") "wanted" else status, kind, title, total, done, current,
-            summary, "", error, log, created, false, "lidarr")
+            listOf(summary, pl).filter { it.isNotBlank() }.joinToString("\n"), "", error, log, created, false, "lidarr")
     }
 
     companion object {
@@ -64,7 +84,11 @@ data class LJob(
             return LJob(o.getString("id"), o.optString("input"), o.optString("kind"), o.optString("title"),
                 o.optString("status"), ints(o.optJSONArray("albumIds")), o.optInt("artistId"), o.optInt("done"),
                 o.optInt("total"), o.optString("current"), o.optString("summary"), o.optString("error"),
-                strs(o.optJSONArray("missing")), o.optDouble("created"), o.optBoolean("notified"))
+                strs(o.optJSONArray("missing")), o.optDouble("created"), o.optBoolean("notified"),
+                o.optJSONArray("songs").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
+                    .map { Song(it.optString("t"), it.optString("a"), it.optString("al")) } },
+                strs(o.optJSONArray("songIds")), o.optString("playlistId"), o.optInt("plDone", -1),
+                o.optDouble("plSynced", 0.0), o.optString("plError"), o.optDouble("doneAt", 0.0))
         }
     }
 }
@@ -125,9 +149,11 @@ object LidarrJobs {
                 is Music.Playlist -> {
                     val albums = linkedMapOf<String, Pair<String, String>>()
                     val missing = mutableListOf<String>()
+                    val songs = mutableListOf<Song>()
                     music.songs.forEachIndexed { i, s ->
                         set(job.copy(total = music.songs.size, done = i, current = "Finding albums: ${s.artist} - ${s.title}"))
                         val al = LinkResolver.albumOf(s)
+                        songs += if (al != null && s.album.isBlank()) s.copy(album = al.first) else s
                         if (al == null) missing += "${s.artist} - ${s.title}"
                         else albums.putIfAbsent(LinkResolver.norm(al.second) + "|" + LinkResolver.norm(al.first), al)
                     }
@@ -139,11 +165,11 @@ object LidarrJobs {
                         else runCatching { ids += lidarr.addAlbum(found) }.onFailure { missing += "$artist - $album (${it.message})" }
                     }
                     if (ids.isEmpty()) throw ResolveException("None of the playlist's albums were found in Lidarr")
-                    set(job.copy(albumIds = ids, status = "wanted", done = 0, total = 0, current = "", missing = missing,
+                    set(job.copy(albumIds = ids, status = "wanted", done = 0, total = 0, current = "", missing = missing, songs = songs,
                         summary = "${ids.size} album(s) added to Lidarr" + if (missing.isNotEmpty()) ", ${missing.size} not found" else ""))
                 }
             }
-            return refresh(lidarr, job).also { save(c, it) }
+            return refreshOne(c, lidarr, job.id) ?: job
         } catch (e: Exception) {
             val msg = when (e) {
                 is Net.HttpException -> if (e.code == 401) "Lidarr refused the API key" else "Lidarr: ${e.message}"
@@ -170,9 +196,53 @@ object LidarrJobs {
         return job.copy(status = status, done = p.done, total = p.total, current = p.downloading ?: "", summary = summary)
     }
 
+    private val lock = Any()
+
+    /** Reloads the job, asks Lidarr for progress, rebuilds its playlist if due, saves. */
+    fun refreshOne(c: Context, lidarr: Lidarr, id: String): LJob? = synchronized(lock) {
+        val old = get(c, id) ?: return null
+        var job = if (old.status == "queued") old else refresh(lidarr, old)
+        if (job.done != old.done || (job.status == "done" && old.status != "done")) job = job.copy(doneAt = now())
+        if (playlistDue(job)) job = syncPlaylist(c, job)
+        save(c, job)
+        job
+    }
+
     fun refreshAll(c: Context, lidarr: Lidarr): List<LJob> {
-        all(c).filter { it.pending && it.status != "queued" }.forEach { save(c, refresh(lidarr, it)) }
+        all(c).filter { (it.pending && it.status != "queued") || playlistDue(it) }.forEach { refreshOne(c, lidarr, it.id) }
         return all(c)
+    }
+
+    private fun now() = System.currentTimeMillis() / 1000.0
+
+    /** A playlist share still missing songs, less than a day after Lidarr last brought new tracks. */
+    fun playlistWaiting(j: LJob): Boolean = j.kind == "playlist" && j.songs.isNotEmpty() && j.status != "failed" &&
+        j.plCount < j.songs.size && (j.plDone < 0 || now() - j.doneAt < 86_400)
+
+    /** Rebuilt when Lidarr has new tracks, then every 10 min for a day (the music server needs time to scan them). */
+    fun playlistDue(j: LJob): Boolean = playlistWaiting(j) && (j.done != j.plDone || now() - j.plSynced > 600)
+
+    /** Finds the songs on the Subsonic server (Navidrome…) and creates / updates the playlist, in the shared order. */
+    fun syncPlaylist(c: Context, job: LJob): LJob {
+        val prefs = Prefs.get(c)
+        val sub = prefs.playlistServer ?: return job
+        return try {
+            if (job.plDone >= 0 && job.done > job.plDone) sub.startScan()
+            val ids = job.songs.mapIndexed { i, s ->
+                job.songIds.getOrNull(i)?.takeIf { it.isNotEmpty() } ?: runCatching { sub.find(s) }.getOrNull() ?: ""
+            }
+            val found = ids.filter { it.isNotEmpty() }.distinct()
+            var plId = job.playlistId
+            if (found.isNotEmpty() && (ids != job.songIds || plId.isBlank()))
+                plId = sub.savePlaylist(job.title, plId, found, prefs.settings.value.publicPlaylists)
+            job.copy(songIds = ids, playlistId = plId, plDone = job.done, plSynced = now(), plError = "")
+        } catch (e: Exception) {
+            job.copy(plDone = job.done, plSynced = now(), plError = when (e) {
+                is Subsonic.SubsonicException -> if (e.code == 40) "${prefs.settings.value.plServer.ifBlank { "Music server" }} refused the login" else e.message ?: "Failed"
+                is java.io.IOException -> "Can't reach ${prefs.settings.value.plServer.ifBlank { "the music server" }}"
+                else -> e.message ?: "Failed"
+            })
+        }
     }
 }
 
@@ -188,7 +258,7 @@ class LidarrWatchWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
             online.vikou.ripstream.RipWorker.notifyLidarrDone(applicationContext, it)
             LidarrJobs.save(applicationContext, it.copy(notified = true))
         }
-        if (after.none { it.pending }) stop(applicationContext)
+        if (after.none { it.pending || LidarrJobs.playlistWaiting(it) }) stop(applicationContext)
         return Result.success()
     }
 

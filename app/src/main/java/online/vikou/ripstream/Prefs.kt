@@ -37,6 +37,10 @@ data class Settings(
     val lidarrQuality: Int = 0,
     val lidarrMetadata: Int = 0,
     val lidarrArtistMonitor: String = "all",
+    /** Lidarr mode: the Subsonic server (Navidrome…) where shared playlists are rebuilt. "" = none */
+    val plUrl: String = "",
+    val plUser: String = "",
+    val plServer: String = "",   // what ping said it is: Navidrome, Gonic…
 )
 
 /** Plain settings in SharedPreferences; password and ARL encrypted with a Keystore AES key. */
@@ -65,6 +69,9 @@ class Prefs private constructor(context: Context) {
         lidarrQuality = sp.getInt("lidarrQuality", 0),
         lidarrMetadata = sp.getInt("lidarrMetadata", 0),
         lidarrArtistMonitor = sp.getString("lidarrArtistMonitor", "all") ?: "all",
+        plUrl = sp.getString("plUrl", "") ?: "",
+        plUser = sp.getString("plUser", "") ?: "",
+        plServer = sp.getString("plServer", "") ?: "",
     )
 
     fun update(block: (Settings) -> Settings) {
@@ -89,6 +96,9 @@ class Prefs private constructor(context: Context) {
             .putInt("lidarrQuality", s.lidarrQuality)
             .putInt("lidarrMetadata", s.lidarrMetadata)
             .putString("lidarrArtistMonitor", s.lidarrArtistMonitor)
+            .putString("plUrl", s.plUrl.trim().trimEnd('/'))
+            .putString("plUser", s.plUser.trim())
+            .putString("plServer", s.plServer)
             .apply()
         _settings.value = read()
     }
@@ -115,6 +125,16 @@ class Prefs private constructor(context: Context) {
         get() = decrypt(sp.getString("lidarrKey", null))
         set(v) = sp.edit().putString("lidarrKey", encrypt(v)).apply()
 
+    /** Password of the playlist server (Lidarr mode). */
+    var plPassword: String
+        get() = decrypt(sp.getString("plPw", null))
+        set(v) = sp.edit().putString("plPw", encrypt(v)).apply()
+
+    /** Where Lidarr-mode playlists go, or null if not set up. */
+    val playlistServer: online.vikou.ripstream.lidarr.Subsonic?
+        get() = settings.value.takeIf { it.plUrl.isNotBlank() && it.plUser.isNotBlank() }
+            ?.let { s -> plPassword.takeIf { it.isNotBlank() }?.let { online.vikou.ripstream.lidarr.Subsonic(s.plUrl, s.plUser, it) } }
+
     val isLidarr: Boolean get() = settings.value.backend == "lidarr"
 
     val lidarrConfig: online.vikou.ripstream.lidarr.LidarrConfig
@@ -132,8 +152,8 @@ class Prefs private constructor(context: Context) {
         else settings.value.username.isNotBlank() && password.isNotBlank()
 
     fun signOut() {
-        sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").remove("lidarrKey").apply()
-        update { it.copy(username = "", qobuzEmail = "", source = "", lidarrRoot = "") }
+        sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").remove("lidarrKey").remove("plPw").apply()
+        update { it.copy(username = "", qobuzEmail = "", source = "", lidarrRoot = "", plUser = "", plServer = "") }
     }
 
     private fun key(): SecretKey {
