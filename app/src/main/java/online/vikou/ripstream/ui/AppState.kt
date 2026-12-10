@@ -40,7 +40,7 @@ class AppState(private val context: Context) {
             val running = jobs.firstOrNull { it.status == "running" } ?: jobs.firstOrNull { it.isActive }
             active = running?.let { api.job(it.id) }
             if (freeBytes == null) freeBytes = api.storageFreeBytes()
-            if (sources.isEmpty()) sources = api.sources()
+            if (sources.isEmpty()) refreshSources()
             error = null
         } catch (e: ApiException) {
             error = e.message
@@ -51,11 +51,23 @@ class AppState(private val context: Context) {
 
     fun available(id: String) = sources.firstOrNull { it.id == id }?.available ?: (id == "deezer" || id == "youtube" || id == "soundcloud")
 
-    suspend fun refreshSources() { runCatching { sources = api.sources() } }
+    /** The server's default source (setup.sh), if this login can use it. */
+    val serverDefault: String
+        get() = sources.firstOrNull { it.isDefault && it.available }?.id
+            ?: sources.firstOrNull { it.available }?.id ?: "deezer"
 
+    /** The user's pick, or the server's default when they haven't chosen. */
+    val defaultSource: String get() = prefs.settings.value.source.ifBlank { serverDefault }
+
+    suspend fun refreshSources() {
+        runCatching { sources = api.sources() }
+        if (ripSource.isBlank() || !available(ripSource)) ripSource = defaultSource
+    }
+
+    /** "" = follow the server's default source. */
     fun setDefaultSource(id: String) {
         prefs.update { it.copy(source = id) }
-        ripSource = id
+        ripSource = id.ifBlank { serverDefault }
     }
 
     suspend fun connectQobuz(email: String, password: String) {
@@ -75,9 +87,9 @@ class AppState(private val context: Context) {
 
     suspend fun disconnectQobuz() {
         runCatching { api.connectQobuz("", "") }
-        prefs.update { it.copy(qobuzEmail = "", source = if (it.source == "qobuz") "deezer" else it.source) }
+        prefs.update { it.copy(qobuzEmail = "", source = if (it.source == "qobuz") "" else it.source) }
         prefs.qobuzPassword = ""
-        ripSource = prefs.settings.value.source
+        ripSource = ""
         refreshSources()
     }
 
@@ -107,8 +119,8 @@ class AppState(private val context: Context) {
     suspend fun disconnectTidal() {
         runCatching { api.tidalDisconnect() }
         prefs.tidalTokens = ""
-        prefs.update { it.copy(source = if (it.source == "tidal") "deezer" else it.source) }
-        ripSource = prefs.settings.value.source
+        prefs.update { it.copy(source = if (it.source == "tidal") "" else it.source) }
+        ripSource = ""
         refreshSources()
     }
 

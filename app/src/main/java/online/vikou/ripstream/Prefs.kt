@@ -28,7 +28,7 @@ data class Settings(
     val wifiOnly: Boolean = false,
     val publicPlaylists: Boolean = true,
     /** Where songs are downloaded from: deezer | qobuz | tidal | youtube | soundcloud */
-    val source: String = "deezer",
+    val source: String = "",   // "" = the server's default source
     val qobuzEmail: String = "",
 )
 
@@ -50,7 +50,7 @@ class Prefs private constructor(context: Context) {
         notify = sp.getBoolean("notify", true),
         wifiOnly = sp.getBoolean("wifiOnly", false),
         publicPlaylists = sp.getBoolean("publicPlaylists", true),
-        source = sp.getString("source", "deezer") ?: "deezer",
+        source = sp.getString("source", "") ?: "",
         qobuzEmail = sp.getString("qobuzEmail", "") ?: "",
     )
 
@@ -99,7 +99,7 @@ class Prefs private constructor(context: Context) {
 
     fun signOut() {
         sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").apply()
-        update { it.copy(username = "", qobuzEmail = "", source = "deezer") }
+        update { it.copy(username = "", qobuzEmail = "", source = "") }
     }
 
     private fun key(): SecretKey {

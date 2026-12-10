@@ -8,8 +8,9 @@ Usage (the command name is chosen at setup, rip-stream by default):
   rip-stream -s qobuz https://open.spotify.com/album/...   # pick where to download from
 
 Options:
-  -s, --source NAME   deezer (default) | qobuz | tidal | youtube | soundcloud
-                      (or set "source" in the config file)
+  -s, --source NAME   deezer | qobuz | tidal | youtube | soundcloud
+                      (default: "source" in the config file, else the server's
+                      default chosen at setup)
   --sources           show which sources your login can use
   --tidal-login       link a Tidal account (opens a tidal.com login link)
 
@@ -241,7 +242,8 @@ def session(conf):
 def show_sources(token):
     for s in api(token, "GET", "/api/sources"):
         mark = f"{C['success']}✓" if s["available"] else f"{C['logo']}·"
-        print(f"{mark} {s['id']:<11}{C['end']} {s.get('quality', '')}"
+        tags = (" [default]" if s.get("default") else "") + (" [server account]" if s.get("shared") else "")
+        print(f"{mark} {s['id']:<11}{C['end']} {s.get('quality', '')}{C['info']}{tags}{C['end']}"
               + ("" if s["available"] else f"  {C['logo']}({s.get('needs', 'not connected')}){C['end']}"))
 
 
@@ -292,8 +294,8 @@ def main():
         sys.exit(0 if rest else 2)
 
     conf = load_conf()
-    source = source or conf.get("source") or "deezer"
-    if source not in SOURCES:
+    source = source or conf.get("source") or ""   # "" = the server's default source
+    if source and source not in SOURCES:
         die(f"unknown source '{source}' (use one of: {', '.join(SOURCES)})", 2)
     try:
         token = session(conf)

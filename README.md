@@ -120,7 +120,7 @@ What you get for each:
   so a namesake is never downloaded by mistake.
 
 ¹ Qobuz only shows playlist contents to signed-in users: connect Qobuz in
-*Settings → Sources* (or the CLI config) and share it again.
+*Settings → Sources*, the CLI config, or as a server account, and share it again.
 ² A SoundCloud track that's DRM-protected (label releases) is matched by its
 title on your source instead.
 ³ That service has no such page.
@@ -138,11 +138,17 @@ These are the links you can **share**. The audio is downloaded from the
 
 | Source | Quality | Needs |
 |---|---|---|
-| Deezer | FLAC 16/44.1 | Deezer **Premium** (free = MP3 128) + your ARL cookie |
-| Qobuz | FLAC up to 24/192 | **Qobuz Studio/Sublime** subscription |
-| Tidal | FLAC 16/44.1 (24-bit on HiFi Plus) | **Tidal** subscription, log in once from the app or CLI |
+| Deezer | FLAC 16/44.1 | Deezer **Premium** (free = MP3 128) + the ARL cookie |
+| Qobuz | FLAC up to 24/192 | **Qobuz Studio/Sublime** subscription, email + password |
+| Tidal | FLAC up to 24-bit | **Tidal** subscription, log in once with a link |
 | YouTube | Opus/AAC ~128–160 kbps, lossy | nothing |
 | SoundCloud | 128 kbps, lossy | nothing (label tracks are often DRM/preview-only) |
+
+**Log in once for everyone**: `sudo ./scripts/setup.sh --accounts` gives the
+server a Deezer cookie, a Qobuz login, or a Tidal / Spotify login link (Spotify
+adds private playlists). Users then rip without entering any account; anyone can
+still connect their own in the app. The installer also sets the **default
+source** and each service's quality. See [docs/SOURCES.md](docs/SOURCES.md#server-accounts).
 
 **Not possible as a download source** (DRM): Spotify, Apple Music, Amazon
 Music, YouTube Music Premium's 256 kbps stream. Their links still work: tracks

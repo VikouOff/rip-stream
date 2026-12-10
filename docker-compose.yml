@@ -29,6 +29,9 @@ services:
       # Navidrome from this stack, or your own (e.g. http://host.docker.internal:4533)
       NAVIDROME_URL: ${NAVIDROME_URL:-http://navidrome:4533}
       DEEZER_QUALITY: ${DEEZER_QUALITY:-2}
+      TIDAL_QUALITY: ${TIDAL_QUALITY:-2}
+      QOBUZ_QUALITY: ${QOBUZ_QUALITY:-2}
+      DEFAULT_SOURCE: ${DEFAULT_SOURCE:-deezer}
       MIN_MATCH_SCORE: ${MIN_MATCH_SCORE:-0.55}
     volumes:
       - ${MUSIC_ROOT:-./music}:/music

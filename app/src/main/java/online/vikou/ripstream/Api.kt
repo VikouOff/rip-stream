@@ -69,6 +69,8 @@ class ApiException(val code: Int, message: String) : IOException(message)
 /** A place songs can be downloaded from (GET /api/sources). */
 data class Source(
     val id: String, val name: String, val quality: String, val needs: String, val available: Boolean,
+    val isDefault: Boolean = false,   // the server's DEFAULT_SOURCE (chosen at setup)
+    val shared: Boolean = false,      // available through the server's own account
 ) {
     companion object {
         val ALL = listOf("deezer", "qobuz", "tidal", "youtube", "soundcloud")
@@ -117,7 +119,8 @@ class Api(private val prefs: Prefs) {
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             Source(o.getString("id"), o.optString("name"), o.optString("quality"),
-                o.optString("needs"), o.optBoolean("available"))
+                o.optString("needs"), o.optBoolean("available"),
+                o.optBoolean("default"), o.optBoolean("shared"))
         }
     }
 

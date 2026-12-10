@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py docker-entrypoint.sh ./
+COPY app.py accounts.py docker-entrypoint.sh ./
 COPY static ./static
 COPY config ./config
 ENV RIPSTREAM_VENV_BIN=/usr/local/bin \
@@ -12,6 +12,7 @@ ENV RIPSTREAM_VENV_BIN=/usr/local/bin \
     NAVIDROME_DB=/navidrome/navidrome.db \
     STREAMRIP_CONFIG=/data/streamrip.toml \
     JOBS_FILE=/data/jobs.json \
+    ACCOUNTS_FILE=/data/accounts.json \
     SESSION_CONFIG_DIR=/tmp/sessions \
     APK_PATH=/data/rip-stream.apk
 EXPOSE 5050

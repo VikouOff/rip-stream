@@ -16,7 +16,7 @@ source. Tracks that can't be found are listed as **missing** at the end.
 
 | Source | Quality | What you need | Cost |
 |---|---|---|---|
-| **Deezer** (default) | FLAC 16-bit/44.1 kHz | Your account's `arl` cookie ([SETUP.md](SETUP.md#5-get-your-deezer-arl)) | **Deezer Premium** for FLAC. A free account only gives MP3 128 kbps |
+| **Deezer** | FLAC 16-bit/44.1 kHz | Your account's `arl` cookie ([SETUP.md](SETUP.md#5-get-your-deezer-arl)) | **Deezer Premium** for FLAC. A free account only gives MP3 128 kbps |
 | **Qobuz** | FLAC up to 24-bit/192 kHz | Qobuz email + password | **Qobuz Studio or Sublime** subscription. Free/trial accounts only get 30 s previews and are refused |
 | **Tidal** | FLAC 16-bit/44.1 kHz (24-bit with HiFi Plus where available) | Log in once on tidal.com (device login: the app/CLI shows a link) | **Tidal HiFi / HiFi Plus** (now "Tidal Individual") subscription |
 | **YouTube** / YouTube Music | Opus or AAC, about 128–160 kbps (**lossy**) | Nothing | Free |
@@ -28,7 +28,16 @@ sets, uploads that aren't on streaming services).
 
 ### Connecting a source
 
-**App**: *Settings → Sources*.
+Two ways, and they combine:
+
+- **Server accounts**: the admin logs the server in once with
+  `sudo ./scripts/setup.sh --accounts` (see [Server accounts](#server-accounts)).
+  Every user then has that source without doing anything.
+- **Personal accounts**: each user connects their own in the app or the CLI.
+  A personal account always wins over the server's for that user.
+
+**App**: *Settings → Sources*. Sources the server provides show
+"Server account (set up by the admin)".
 
 - Deezer: enter the ARL on the sign-in screen (optional: without it, Deezer is
   simply unavailable).
@@ -41,7 +50,57 @@ Credentials are encrypted on the phone (Android Keystore) and sent only to your
 server, which keeps them in the per-session streamrip config (mode 600).
 
 **CLI**: see [CLI.md](CLI.md#sources). `rip-stream --sources` shows what your
-login can use.
+login can use, with `[server account]` and `[default]` tags.
+
+### Server accounts
+
+```sh
+sudo ./scripts/setup.sh --accounts
+```
+
+```
+Server accounts (used by every user who has not connected their own)
+deezer      deezer1, FLAC
+qobuz       -
+tidal       -
+spotify     -
+
+  1 Deezer   paste the "arl" cookie from deezer.com (docs/SETUP.md, step 5)
+  2 Qobuz    email + password (Studio/Sublime plan to download)
+  3 Tidal    open a login link, approve, done
+  4 Spotify  login link for private playlists (needs the Spotify API keys)
+  r remove one   d default source (deezer)   [Enter] done
+```
+
+The installer also offers this menu right after installing. Only services
+that need a login are here; YouTube and SoundCloud work without one.
+
+| Service | How you log in | What it gives |
+|---|---|---|
+| **Deezer** | Paste the `arl` cookie ([how to get it](SETUP.md#5-get-your-deezer-arl)). It's checked and the plan shown (`FLAC` or `no FLAC (free plan?)`) | Deezer source for everyone; users no longer need to enter an ARL |
+| **Qobuz** | Email + password (typed hidden, stored as an MD5 like the Qobuz apps do). Free accounts are refused | Qobuz source + **Qobuz playlists**, which need a logged-in account |
+| **Tidal** | A `link.tidal.com/XXXXX` link is printed: open it on any device, log in, approve. Tokens are refreshed automatically | Tidal source (FLAC, hi-res with a current plan) |
+| **Spotify** | A Spotify login link is printed; after approving, copy the address the browser lands on (`http://127.0.0.1:8888/callback?code=…`, the page itself won't load) and paste it back | **Private and collaborative playlists** and Spotify-made mixes the public API hides. Needs the API keys ([SETUP.md](SETUP.md#4-optional-spotify-api-keys)) **and** `http://127.0.0.1:8888/callback` added under *Redirect URIs* in your Spotify app's settings |
+
+Stored in `/etc/ripstream/accounts.json` (Docker: `data/ripstream/accounts.json`),
+mode 600. Without the installer: `python server/accounts.py status|deezer|qobuz|tidal|spotify|remove SERVICE`
+with the server's environment.
+
+> Everyone who can log in to your Navidrome downloads with these accounts.
+> That's the point on a family server; on a shared one, prefer personal accounts.
+> Streaming services' terms usually limit an account to one household.
+
+Not possible: **Amazon Music** and **Apple Music** logins. Their playlists
+(Amazon especially) need a browser login with captcha and device checks that
+can't be automated; share single tracks/albums from them instead, they work
+without a login.
+
+### Default source and quality
+
+Chosen in the installer (*4. Downloads*, or `--default-source`,
+`--tidal-quality hires|flac|aac`, `--qobuz-quality hires|hires-96|flac|mp3-320`,
+`--quality` for Deezer). The app and CLI use the server default until a user
+picks their own (*Settings → Sources*, "Use the server default" goes back).
 
 ## Services you can't download from (DRM)
 
@@ -68,7 +127,9 @@ Breaking DRM is illegal in most countries and isn't something this project does.
 
 ## Server side
 
-`GET /api/sources` lists each source with `available` for the current login.
+`GET /api/sources` lists each source with `available` for the current login,
+`default` (the server's `DEFAULT_SOURCE`) and `shared` (provided by a server
+account). A job without `"source"` uses the default.
 `POST /api/jobs` takes `"source"`. Details in [SERVER.md](SERVER.md#http-api).
 Qobuz and Tidal use streamrip; YouTube and SoundCloud use yt-dlp (needs
 `ffmpeg`).

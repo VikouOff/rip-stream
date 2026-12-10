@@ -546,24 +546,34 @@ fun SourcesSection(state: AppState) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { state.refreshSources() }
     fun connected(id: String) = state.sources.firstOrNull { it.id == id }?.available == true
+    fun shared(id: String) = state.sources.firstOrNull { it.id == id }?.shared == true
 
     SectionLabel("Download from")
-    SourcePicker(state, s.source) { id ->
+    SourcePicker(state, state.defaultSource) { id ->
         if (state.available(id)) state.setDefaultSource(id)
         else state.sourceMessage = "Connect ${Source.name(id)} below first"
     }
-    T("Used for shares and as the default on Home. Everything is matched by title and artist, whatever app the link comes from.",
-        Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp, bottom = 10.dp))
+    T(if (s.source.isBlank()) "Server default (set at install). Used for shares and on Home; tap another to change it. Everything is matched by title and artist, whatever app the link comes from."
+      else "Used for shares and as the default on Home. Everything is matched by title and artist, whatever app the link comes from.",
+        Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp, bottom = if (s.source.isBlank()) 10.dp else 2.dp))
+    if (s.source.isNotBlank() && s.source != state.serverDefault) {
+        T("Use the server default (${Source.name(state.serverDefault)})", Type.small, P.accent,
+            Modifier.clickable(role = Role.Button) { state.setDefaultSource("") }.padding(vertical = 8.dp))
+    }
 
     Card(padding = 0.dp) {
         Column {
-            SourceRow("Deezer", if (connected("deezer")) "Connected with your ARL" else "No ARL: sign out and add one to use Deezer",
-                connected("deezer"))
+            SourceRow("Deezer", when {
+                    shared("deezer") -> "Server account (set up by the admin)"
+                    connected("deezer") -> "Connected with your ARL"
+                    else -> "No ARL: sign out and add one to use Deezer" }, connected("deezer"))
             Divider()
             // Qobuz: email + password, checked by the server
             var email by remember(s.qobuzEmail) { mutableStateOf(s.qobuzEmail) }
             var pw by remember { mutableStateOf("") }
-            if (connected("qobuz")) {
+            if (shared("qobuz")) {
+                SourceRow("Qobuz", "Server account (set up by the admin)", true)
+            } else if (connected("qobuz")) {
                 SourceRow("Qobuz", "Connected as ${s.qobuzEmail}", true, "Disconnect") { scope.launch { state.disconnectQobuz() } }
             } else {
                 Column(Modifier.padding(16.dp)) {
@@ -582,7 +592,9 @@ fun SourcesSection(state: AppState) {
                 }
             }
             Divider()
-            if (connected("tidal")) {
+            if (shared("tidal")) {
+                SourceRow("Tidal", "Server account (set up by the admin)", true)
+            } else if (connected("tidal")) {
                 SourceRow("Tidal", "Connected", true, "Disconnect") { scope.launch { state.disconnectTidal() } }
             } else {
                 Column(Modifier.padding(16.dp)) {

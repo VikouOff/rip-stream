@@ -43,15 +43,22 @@ keep the value in `[brackets]`, type `-` to clear one):
 | 1 | Install type | `native` (systemd + venv) or `docker` |
 | 2 | Folders & network | install folder (prefix, default `/opt/ripstream`), data folder, listen address (`127.0.0.1` or `0.0.0.0`), port (`5050`; it refuses a port already in use) |
 | 3 | Navidrome | install it for you (Docker, port, data folder), use an existing one (its address), or skip; the music folder |
-| 4 | Downloads | Deezer quality (FLAC / MP3 320 / MP3 128) and match strictness (0–1). Other sources are chosen per user in the app/CLI, see [SOURCES.md](SOURCES.md) |
+| 4 | Downloads | default source (Deezer, Qobuz, Tidal, YouTube, SoundCloud), Deezer / Tidal / Qobuz quality, match strictness (0–1). Users can still pick another source in the app/CLI, see [SOURCES.md](SOURCES.md) |
 | 5 | Spotify API keys | optional, see step 4 below |
 | 6 | Terminal command | its name (`rip-stream`, `rip`, `music`, `install`…, or `none`) and folder |
 | 7 | Reaching it from your phone | none, Tailscale Serve, Cloudflare Tunnel (asks for the tunnel token + hostname) or nginx + Let's Encrypt (asks for the domain); then the address the app will use |
 | 8 | Android app | build the APK now and serve it at `/download/rip-stream.apk` |
 
 Then it shows a **numbered summary**. Type a number to change that setting,
-**Enter** to install, `w` to redo the questions, `s` to save without installing, `q` to quit without changing anything. Answers are saved
+**Enter** to install, `w` to redo the questions, `a` for the server's music
+service logins (once installed), `s` to save without installing, `q` to quit without changing anything. Answers are saved
 in `/etc/ripstream/setup.conf` (mode 600), so the next run starts from them.
+
+After installing, it offers the **server accounts** menu: paste a Deezer ARL,
+type a Qobuz login, open a Tidal or Spotify login link. Every user of the
+server then gets those sources without entering anything
+([SOURCES.md](SOURCES.md#server-accounts)). Run it again any time with
+`sudo ./scripts/setup.sh --accounts`.
 
 What the install does (read [`scripts/setup.sh`](../scripts/setup.sh)):
 
@@ -84,7 +91,10 @@ setting has a flag:
 | `--music-root DIR` | Navidrome music folder |
 | `--navidrome install\|existing\|none` | Navidrome handling (`--no-navidrome` = existing) |
 | `--navidrome-port P` / `--navidrome-url URL` / `--navidrome-data DIR` | Navidrome details |
+| `--default-source deezer\|qobuz\|tidal\|youtube\|soundcloud` | Source used when the user doesn't pick one |
 | `--quality flac\|mp3-320\|mp3-128` | Deezer quality |
+| `--tidal-quality hires\|flac\|aac` / `--qobuz-quality hires\|hires-96\|flac\|mp3-320` | Tidal / Qobuz quality |
+| `--accounts` | Only open the server accounts menu (Deezer / Qobuz / Tidal / Spotify logins) |
 | `--match-score 0.55` | Match strictness |
 | `--cli-name NAME` / `--cli-dir DIR` / `--no-cli` | Terminal command |
 | `--expose none\|tailscale\|cloudflare\|nginx` / `--domain D` / `--public-url URL` | Exposure |
@@ -185,7 +195,10 @@ but very long playlists and artist pages work better with them. They're free:
 ## 5. Get your Deezer ARL
 
 The ARL is the login cookie of your Deezer account. Rip Stream downloads with
-it, so FLAC needs a **paid** Deezer plan. Skip this step if you use another
+it, so FLAC needs a **paid** Deezer plan. Give it **once to the server**
+(`sudo ./scripts/setup.sh --accounts` → 1, offered right after the install) and
+nobody has to type it in the app; or each user enters their own when signing in.
+Qobuz, Tidal and Spotify logins are in the same menu ([SOURCES.md](SOURCES.md#server-accounts)). Skip this step if you use another
 source (Qobuz, Tidal, YouTube, SoundCloud): see [SOURCES.md](SOURCES.md).
 
 1. On a computer, log in to <https://www.deezer.com>.
@@ -230,7 +243,7 @@ Everything about building, signing and the app itself: **[ANDROID.md](ANDROID.md
 1. Open Rip Stream and fill in:
    - **Server**: the address from step 6
    - **Navidrome user / Password**: from step 3
-   - **Deezer ARL**: from step 5
+   - **Deezer ARL**: from step 5 (leave empty if the server has a Deezer account)
 
    Under **Advanced**, "Navidrome URL" is the address *the server* uses to check
    your password. Keep the default unless Navidrome isn't on the same machine.

@@ -25,6 +25,10 @@ environment. Restart after changes.
 | `STATIC_DIR` | `server/static` next to `app.py` | Web UI files |
 | `APK_PATH` | `/opt/streamrip-web/dist/rip-stream.apk` | APK served at `/download/rip-stream.apk` |
 | `DEEZER_QUALITY` | `2` | Deezer quality: 0 = MP3 128, 1 = MP3 320, 2 = FLAC |
+| `TIDAL_QUALITY` | from the streamrip config | Tidal: 1 = AAC 320, 2 = FLAC 16/44.1, 3 = FLAC up to 24-bit |
+| `QOBUZ_QUALITY` | from the streamrip config | Qobuz: 1 = MP3 320, 2 = FLAC 16/44.1, 3 = 24/96, 4 = 24/192 |
+| `DEFAULT_SOURCE` | `deezer` | Source for jobs that don't name one (`deezer`, `qobuz`, `tidal`, `youtube`, `soundcloud`). If it isn't available for a user, their first available source is used |
+| `ACCOUNTS_FILE` | `/etc/ripstream/accounts.json` | Server-wide logins written by `setup.sh --accounts` / `accounts.py` ([SOURCES.md](SOURCES.md#server-accounts)) |
 | `MIN_MATCH_SCORE` | `0.55` | How close a search result must be (0–1) to be accepted when matching a track on the source |
 | `RIPSTREAM_HOST` / `RIPSTREAM_PORT` | `127.0.0.1` / `5050` | Used by the systemd unit's `ExecStart` |
 
@@ -82,10 +86,10 @@ again automatically).
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `POST /api/login` | `{"username","password","arl"?,"navidrome_url"?,"qobuz_email"?,"qobuz_password"?,"tidal"?}` | `{"token","user","sources","warnings"}`. 401 if Navidrome or the ARL is rejected; a bad Qobuz/Tidal login only adds a warning |
+| `POST /api/login` | `{"username","password","arl"?,"navidrome_url"?,"qobuz_email"?,"qobuz_password"?,"tidal"?}` | `{"token","user","sources","warnings"}`. 401 if Navidrome or the ARL is rejected; a bad Qobuz/Tidal login only adds a warning. Missing ARL/Qobuz/Tidal = the server accounts, if set |
 | `POST /api/verify` | `{"token"}` | `{"user"}` or 401 |
-| `POST /api/jobs` | `{"input": "<link or text>", "public": true, "source": "deezer"}` | the job (queued). 400 if the source isn't connected |
-| `GET /api/sources` | | `[{"id","name","quality","needs","available"}]` for this login |
+| `POST /api/jobs` | `{"input": "<link or text>", "public": true, "source": "deezer"}` | the job (queued). `source` optional (server default). 400 if the source isn't connected |
+| `GET /api/sources` | | `[{"id","name","quality","needs","available","default","shared"}]` for this login (`shared` = from a server account) |
 | `POST /api/sources/qobuz` | `{"email","password"}` | `{"sources"}`; 400 with the reason if refused. Empty email disconnects |
 | `POST /api/sources/tidal/start` | `{}` | `{"device_code","url","interval"}`: open `url` to log in |
 | `POST /api/sources/tidal/poll` | `{"device_code"}` | `{"status":"pending"}`, `{"status":"ok","tokens"}` or `{"status":"error"}` |

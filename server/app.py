@@ -44,6 +44,12 @@ APK_PATH = os.environ.get("APK_PATH", "/opt/streamrip-web/dist/rip-stream.apk")
 MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.55"))
 # Deezer download quality: 2 = FLAC, 1 = MP3 320, 0 = MP3 128 (empty = keep config).
 DEEZER_QUALITY = os.environ.get("DEEZER_QUALITY", "").strip()
+# streamrip quality per source: Tidal 0-3 (2 = FLAC 16/44.1, 3 = up to 24-bit),
+# Qobuz 1-4 (2 = FLAC 16/44.1, 3 = 24/96, 4 = 24/192)
+TIDAL_QUALITY = os.environ.get("TIDAL_QUALITY", "").strip()
+QOBUZ_QUALITY = os.environ.get("QOBUZ_QUALITY", "").strip()
+# Source used when the app / CLI doesn't pick one
+DEFAULT_SOURCE = os.environ.get("DEFAULT_SOURCE", "deezer").strip().lower() or "deezer"
 MAX_SEARCH_RESULTS = 5
 SPOTIFY_HEADERS = {
     "User-Agent": (
@@ -148,16 +154,23 @@ def write_session_config(token: str, arl: str) -> str:
     l'utilisateur (la config de base ne contient plus aucune ARL)."""
     template = Path(BASE_CONFIG_PATH).read_text(encoding="utf-8")
     content = re.sub(r'(?m)^arl\s*=.*$', f'arl = "{arl}"', template)
-    if DEEZER_QUALITY in ("0", "1", "2"):
-        # only the `quality` line inside the [deezer] section
-        content = re.sub(r'(?ms)^(\[deezer\][^\[]*?^quality\s*=\s*)\d+',
-                         lambda m: m.group(1) + DEEZER_QUALITY, content)
+    for section, q, allowed in (("deezer", DEEZER_QUALITY, "012"), ("tidal", TIDAL_QUALITY, "0123"),
+                                ("qobuz", QOBUZ_QUALITY, "1234")):
+        if q and len(q) == 1 and q in allowed:
+            # only the `quality` line inside that section
+            content = re.sub(rf'(?ms)^(\[{section}\][^\[]*?^quality\s*=\s*)\d+',
+                             lambda m, q=q: m.group(1) + q, content)
     os.makedirs(SESSION_CONFIG_DIR, mode=0o700, exist_ok=True)
     path = os.path.join(SESSION_CONFIG_DIR, f"{token}.toml")
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
     os.chmod(path, 0o600)
     return path
+
+try:  # server-wide logins (scripts/setup.sh --accounts), see accounts.py
+    import accounts as ACCOUNTS
+except ImportError:  # pragma: no cover
+    ACCOUNTS = None
 
 SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
@@ -264,7 +277,19 @@ def deezer_search_by_isrc(isrc):
 async def get_spotify_metadata(spotify_url: str):
     sp_id = spotify_url.split("/")[-1].split("?")[0]
 
-    api_token = get_spotify_api_token()
+    # The server's Spotify login (setup.sh --accounts) can read private and
+    # collaborative playlists; the app-only token can't.
+    loop0 = asyncio.get_event_loop()
+    user_token = await loop0.run_in_executor(None, ACCOUNTS.spotify_user_token) if ACCOUNTS else ""
+    api_token = user_token or get_spotify_api_token()
+    if user_token and "/playlist/" in spotify_url:
+        result = _fetch_via_spotify_api(
+            "playlist", sp_id,
+            {"name": await loop0.run_in_executor(None, _fetch_spotify_name, "playlist", sp_id, user_token)
+             or "Playlist"}, user_token)
+        if "error" not in result:
+            return result
+        api_token = get_spotify_api_token()  # e.g. Spotify's own playlists: embed page below
     if api_token:
         loop = asyncio.get_event_loop()
         if "/playlist/" in spotify_url:
@@ -1781,7 +1806,7 @@ def session_sources(config_path: str) -> dict:
 
 
 def _job_source(session) -> str:
-    return (session or {}).get("source") or "deezer"
+    return (session or {}).get("source") or (DEFAULT_SOURCE if DEFAULT_SOURCE in SOURCES else "deezer")
 
 
 async def _sr_client(source: str, config_path: str):
@@ -2561,7 +2586,7 @@ def _session_from_request(request: Request):
 class JobRequest(BaseModel):
     input: str
     public: bool = True
-    source: str = "deezer"
+    source: str = ""   # empty = DEFAULT_SOURCE
 
 
 @app.post("/api/jobs")
@@ -2570,8 +2595,11 @@ async def create_job(req: JobRequest, request: Request):
     sess = _session_from_request(request)
     text = (req.input or "").strip()
     if not text or len(text) > 2000:
-        raise HTTPException(400, detail="lien ou texte vide")
-    source = (req.source or "deezer").lower()
+        raise HTTPException(400, detail="empty link or text")
+    avail = session_sources(sess["config_path"])
+    source = (req.source or "").lower()
+    if not source:  # not chosen: the server's default, else the first one this login can use
+        source = DEFAULT_SOURCE if avail.get(DEFAULT_SOURCE) else next(k for k in SOURCES if avail.get(k))
     if source not in SOURCES:
         raise HTTPException(400, detail=f"unknown source {source} ({', '.join(SOURCES)})")
     if not session_sources(sess["config_path"]).get(source):
@@ -2695,18 +2723,34 @@ def api_login(req: LoginRequest):
         )
 
     token = secrets.token_urlsafe(32)
-    config_path = write_session_config(token, req.arl.strip())
+    server = ACCOUNTS.load() if ACCOUNTS else {}
+    # The user's own accounts win; the server's (setup.sh --accounts) fill the gaps.
+    config_path = write_session_config(token, req.arl.strip() or server.get("deezer", {}).get("arl", ""))
     warnings = []
+    shared = set()  # sources this login gets from the server's accounts
+    if not req.arl.strip() and server.get("deezer", {}).get("arl"):
+        shared.add("deezer")
     if req.qobuz_email.strip() and req.qobuz_password:
         ok_q, msg = _set_qobuz(config_path, req.qobuz_email.strip(), req.qobuz_password)
         if not ok_q:
             warnings.append(msg)
+    elif server.get("qobuz", {}).get("email"):
+        shared.add("qobuz")
+        update_session_config(config_path, "qobuz", {
+            "email_or_userid": server["qobuz"]["email"],
+            "password_or_token": server["qobuz"]["password_md5"], "use_auth_token": False})
     if req.tidal.get("access_token"):
         _set_tidal(config_path, req.tidal)
         try:
             tidal_refresh_if_needed(config_path)
         except Exception:
             pass
+    elif server.get("tidal", {}).get("refresh_token"):
+        try:
+            _set_tidal(config_path, ACCOUNTS.tidal_fresh())
+            shared.add("tidal")
+        except Exception as e:
+            warnings.append(f"Server Tidal login: {e}")
     base = navidrome_url.rstrip("/")
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
@@ -2716,6 +2760,7 @@ def api_login(req: LoginRequest):
         "navidrome_host": urllib.parse.urlparse(base).hostname or base,
         "config_path": config_path,
         "ts": time.time(),
+        "shared": shared,
     }
     return {"token": token, "user": req.username,
             "sources": session_sources(config_path), "warnings": warnings}
@@ -2765,7 +2810,10 @@ class TidalPollRequest(BaseModel):
 def list_sources(request: Request):
     sess = _session_from_request(request)
     avail = session_sources(sess["config_path"])
-    return [{"id": k, **v, "available": avail.get(k, False)} for k, v in SOURCES.items()]
+    shared = sess.get("shared", set())
+    return [{"id": k, **v, "available": avail.get(k, False), "default": k == DEFAULT_SOURCE,
+             "shared": k in shared and avail.get(k, False)}
+            for k, v in SOURCES.items()]
 
 
 @app.post("/api/sources/qobuz")
@@ -2774,24 +2822,19 @@ def connect_qobuz(req: QobuzRequest, request: Request):
     sess = _session_from_request(request)
     if not req.email.strip():
         update_session_config(sess["config_path"], "qobuz", {"email_or_userid": "", "password_or_token": ""})
+        _apply_server_account(sess, "qobuz")
         return {"sources": session_sources(sess["config_path"])}
     ok, msg = _set_qobuz(sess["config_path"], req.email.strip(), req.password)
     if not ok:
         raise HTTPException(400, detail=msg)
+    sess.get("shared", set()).discard("qobuz")
     return {"sources": session_sources(sess["config_path"])}
 
 
 def _tidal_auth(data: dict) -> dict:
-    """POST to Tidal's OAuth token endpoint. streamrip sends the client secret as
-    HTTP Basic auth, which Tidal's CDN now blocks (403); in the body it works."""
-    from streamrip.client import tidal as _T
-    body = {"client_id": _T.CLIENT_ID, "client_secret": _T.AUTH.password,
-            "scope": "r_usr w_usr w_sub", **data}
-    r = requests.post(f"{_T.AUTH_URL}/token", data=body, timeout=20)
-    try:
-        return r.json()
-    except ValueError:
-        return {"status": r.status_code, "error": "blocked"}
+    """POST to Tidal's OAuth token endpoint (client secret in the body: Tidal's
+    CDN blocks streamrip's HTTP Basic auth)."""
+    return ACCOUNTS.tidal_auth(data)
 
 
 def tidal_refresh_if_needed(config_path: str):
@@ -2843,6 +2886,7 @@ def tidal_poll(req: TidalPollRequest, request: Request):
                 "access_token": resp["access_token"], "refresh_token": resp["refresh_token"],
                 "token_expiry": resp["expires_in"] + time.time()}
         _set_tidal(sess["config_path"], info)
+        sess.get("shared", set()).discard("tidal")
         return {"status": "ok", "tokens": {k: str(info[k]) for k in TIDAL_KEYS},
                 "sources": session_sources(sess["config_path"])}
     if resp.get("error") in ("authorization_pending", "slow_down"):
@@ -2854,7 +2898,24 @@ def tidal_poll(req: TidalPollRequest, request: Request):
 def tidal_disconnect(request: Request):
     sess = _session_from_request(request)
     _set_tidal(sess["config_path"], {})
+    _apply_server_account(sess, "tidal")
     return {"sources": session_sources(sess["config_path"])}
+
+
+def _apply_server_account(sess, service: str):
+    """After a user disconnects their own account, fall back to the server's one."""
+    server = ACCOUNTS.load() if ACCOUNTS else {}
+    if service == "qobuz" and server.get("qobuz", {}).get("email"):
+        update_session_config(sess["config_path"], "qobuz", {
+            "email_or_userid": server["qobuz"]["email"],
+            "password_or_token": server["qobuz"]["password_md5"], "use_auth_token": False})
+        sess.setdefault("shared", set()).add("qobuz")
+    elif service == "tidal" and server.get("tidal", {}).get("refresh_token"):
+        try:
+            _set_tidal(sess["config_path"], ACCOUNTS.tidal_fresh())
+            sess.setdefault("shared", set()).add("tidal")
+        except Exception:
+            pass
 
 
 @app.get("/", response_class=HTMLResponse)

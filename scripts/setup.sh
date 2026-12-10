@@ -8,6 +8,8 @@
 #   sudo ./scripts/setup.sh --settings   go straight to the settings menu
 #   sudo ./scripts/setup.sh --wizard     ask every question again
 #   sudo ./scripts/setup.sh -y           no questions: saved settings or defaults
+#   sudo ./scripts/setup.sh --accounts   log the server in to Deezer / Qobuz / Tidal /
+#                                        Spotify (cookie or login link), shared by all users
 #   sudo ./scripts/setup.sh --uninstall  remove service, command and program files
 #                                        (keeps music, Navidrome and settings)
 #
@@ -15,7 +17,9 @@
 #   --mode native|docker   --prefix DIR   --data-dir DIR   --host ADDR   --port N
 #   --music-root DIR       --navidrome install|existing|none
 #   --navidrome-port N     --navidrome-url URL   --navidrome-data DIR
-#   --quality flac|mp3-320|mp3-128   --match-score 0.55
+#   --quality flac|mp3-320|mp3-128   (Deezer)   --match-score 0.55
+#   --default-source deezer|qobuz|tidal|youtube|soundcloud
+#   --tidal-quality hires|flac|aac   --qobuz-quality hires|hires-96|flac|mp3-320
 #   --cli-name NAME (or "none")      --cli-dir DIR
 #   --expose none|tailscale|cloudflare|nginx   --public-url URL   --domain NAME
 #   --build-apk yes|no
@@ -58,6 +62,9 @@ S_ND_URL=http://127.0.0.1:4533
 S_ND_DATA=/var/lib/navidrome/data
 S_QUALITY=flac
 S_MATCH=0.55
+S_DEFAULT_SOURCE=deezer
+S_TIDAL_QUALITY=flac
+S_QOBUZ_QUALITY=flac
 S_SPOTIFY_ID=
 S_SPOTIFY_SECRET=
 S_CLI_NAME=rip-stream
@@ -67,8 +74,8 @@ S_DOMAIN=
 S_CF_TOKEN=
 S_PUBLIC_URL=
 S_BUILD_APK=no
-SETTINGS=(MODE PREFIX DATA_DIR HOST PORT MUSIC_ROOT ND_MODE ND_PORT ND_URL ND_DATA QUALITY MATCH
-          SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
+SETTINGS=(MODE PREFIX DATA_DIR HOST PORT MUSIC_ROOT ND_MODE ND_PORT ND_URL ND_DATA QUALITY
+          DEFAULT_SOURCE TIDAL_QUALITY QOBUZ_QUALITY MATCH SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
 
 load_settings() {
   [ -r "$CONF" ] || return 1
@@ -134,6 +141,14 @@ choose() {
 yesno() { # yesno VAR "Question"  (VAR holds yes/no)
   choose "$1" "$2" yes "" no ""
 }
+choose_source() {
+  choose "$1" "$2" \
+    deezer     "FLAC, needs a Deezer Premium ARL cookie (server or each user)" \
+    qobuz      "FLAC up to 24-bit, needs a Qobuz Studio/Sublime account" \
+    tidal      "FLAC up to 24-bit, needs a Tidal HiFi login (link)" \
+    youtube    "no account, lossy (Opus/AAC kept as is)" \
+    soundcloud "no account, lossy, mixes and indie uploads"
+}
 
 # ------------------------------------------------------------------ validators
 v_path()  { [[ "$1" = /* ]] || { echo "must be an absolute path (start with /)"; return 1; }; }
@@ -156,6 +171,8 @@ port_ours() { # the port belongs to a previous Rip Stream / Navidrome install
 
 # ------------------------------------------------------------------ derived values
 quality_num() { case "$S_QUALITY" in flac) echo 2 ;; mp3-320) echo 1 ;; *) echo 0 ;; esac; }
+tidal_num()   { case "$S_TIDAL_QUALITY" in hires) echo 3 ;; flac) echo 2 ;; *) echo 1 ;; esac; }
+qobuz_num()   { case "$S_QOBUZ_QUALITY" in hires) echo 4 ;; hires-96) echo 3 ;; flac) echo 2 ;; *) echo 1 ;; esac; }
 default_public_url() {
   case "$S_EXPOSE" in
     tailscale) local ip; ip=$(tailscale ip -4 2>/dev/null | head -1)
@@ -207,12 +224,24 @@ wizard() {
   fi
 
   section "4. Downloads"
-  hint "Each user picks where to download from in the app or CLI: Deezer, Qobuz, Tidal,"
-  hint "YouTube or SoundCloud (docs/SOURCES.md). This quality applies to Deezer."
-  choose S_QUALITY "Deezer audio quality:" \
+  hint "Where songs come from (docs/SOURCES.md). Users can change it in the app or with"
+  hint "the CLI's -s option; this is what they get by default."
+  choose_source S_DEFAULT_SOURCE "Default source:"
+  choose S_QUALITY "Deezer quality:" \
     flac    "lossless FLAC (needs Deezer Premium/HiFi)" \
     mp3-320 "MP3 320 kbps" \
     mp3-128 "MP3 128 kbps (free accounts)"
+  choose S_TIDAL_QUALITY "Tidal quality:" \
+    hires "FLAC up to 24-bit/192 kHz (HiFi Plus / current Tidal plans)" \
+    flac  "FLAC 16-bit/44.1 kHz, CD quality" \
+    aac   "AAC 320 kbps"
+  choose S_QOBUZ_QUALITY "Qobuz quality:" \
+    hires    "FLAC up to 24-bit/192 kHz" \
+    hires-96 "FLAC up to 24-bit/96 kHz" \
+    flac     "FLAC 16-bit/44.1 kHz, CD quality" \
+    mp3-320  "MP3 320 kbps"
+  hint "Logins (Deezer cookie, Qobuz password, Tidal/Spotify link) come after the install:"
+  hint "you'll be asked, or run  sudo ./scripts/setup.sh --accounts  any time."
   hint "How close a title must be to accept a match: higher = fewer wrong songs, more 'missing'"
   ask S_MATCH "Match strictness (0-1)" v_score
 
@@ -268,7 +297,10 @@ show_settings() {
   row "Navidrome port"      "$([ "$S_ND_MODE" = install ] && echo "$S_ND_PORT" || echo "${D}–${N}")"
   row "Navidrome address"   "$S_ND_URL"
   row "Navidrome data"      "${S_ND_DATA:-${D}–${N}}"
-  row "Audio quality"       "$S_QUALITY"
+  row "Default source"      "$S_DEFAULT_SOURCE"
+  row "Deezer quality"      "$S_QUALITY"
+  row "Tidal quality"       "$S_TIDAL_QUALITY"
+  row "Qobuz quality"       "$S_QOBUZ_QUALITY"
   row "Match strictness"    "$S_MATCH"
   row "Spotify client ID"   "${S_SPOTIFY_ID:-${D}not set${N}}"
   row "Spotify secret"      "$(sec "$S_SPOTIFY_SECRET")"
@@ -294,36 +326,40 @@ edit_setting() {
         [ "$S_ND_MODE" = install ] && [ "$S_MODE" = native ] && S_ND_URL="http://127.0.0.1:$S_ND_PORT" ;;
     9)  ask S_ND_URL "Navidrome address (from the server)" v_url ;;
     10) ask S_ND_DATA "Navidrome data folder" ;;
-    11) choose S_QUALITY "Audio quality:" flac "FLAC" mp3-320 "MP3 320" mp3-128 "MP3 128" ;;
-    12) ask S_MATCH "Match strictness (0-1)" v_score ;;
-    13) ask S_SPOTIFY_ID "Spotify client ID" ;;
-    14) ask_secret S_SPOTIFY_SECRET "Spotify client secret" ;;
-    15) ask S_CLI_NAME "Command name (none = no command)" v_cli ;;
-    16) ask S_CLI_DIR "Command folder" v_path ;;
-    17) choose S_EXPOSE "Phone access:" none "do it myself" tailscale "Tailscale" cloudflare "Cloudflare Tunnel" nginx "nginx + Let's Encrypt" ;;
-    18) ask S_DOMAIN "Domain" v_domain ;;
-    19) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
-    20) ask S_PUBLIC_URL "Address the app will use" v_url ;;
-    21) yesno S_BUILD_APK "Build the Android app?" ;;
+    11) choose_source S_DEFAULT_SOURCE "Default source:" ;;
+    12) choose S_QUALITY "Deezer quality:" flac "FLAC" mp3-320 "MP3 320" mp3-128 "MP3 128" ;;
+    13) choose S_TIDAL_QUALITY "Tidal quality:" hires "FLAC up to 24-bit" flac "FLAC 16/44.1" aac "AAC 320" ;;
+    14) choose S_QOBUZ_QUALITY "Qobuz quality:" hires "FLAC 24/192" hires-96 "FLAC 24/96" flac "FLAC 16/44.1" mp3-320 "MP3 320" ;;
+    15) ask S_MATCH "Match strictness (0-1)" v_score ;;
+    16) ask S_SPOTIFY_ID "Spotify client ID" ;;
+    17) ask_secret S_SPOTIFY_SECRET "Spotify client secret" ;;
+    18) ask S_CLI_NAME "Command name (none = no command)" v_cli ;;
+    19) ask S_CLI_DIR "Command folder" v_path ;;
+    20) choose S_EXPOSE "Phone access:" none "do it myself" tailscale "Tailscale" cloudflare "Cloudflare Tunnel" nginx "nginx + Let's Encrypt" ;;
+    21) ask S_DOMAIN "Domain" v_domain ;;
+    22) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
+    23) ask S_PUBLIC_URL "Address the app will use" v_url ;;
+    24) yesno S_BUILD_APK "Build the Android app?" ;;
     *)  warn "no setting $1" ;;
   esac
   # keep an automatic app address in sync with port / access / domain changes
-  if [ "$1" != 20 ] && [ "$S_PUBLIC_URL" = "$auto_url" ]; then S_PUBLIC_URL=$(default_public_url); fi
+  if [ "$1" != 23 ] && [ "$S_PUBLIC_URL" = "$auto_url" ]; then S_PUBLIC_URL=$(default_public_url); fi
   return 0
 }
 menu() {
   local a
   while :; do
     show_settings
-    printf '\n  %s[number]%s change   %s[Enter]%s install / apply   %sw%s wizard   %ss%s save & quit   %sq%s quit\n' \
-      "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N"
+    printf '\n  %s[number]%s change   %s[Enter]%s install / apply   %sw%s wizard   %sa%s accounts   %ss%s save & quit   %sq%s quit\n' \
+      "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N" "$B" "$N"
     read -r -p "  > " a || a=q
     case "$a" in
       "") return 0 ;;
       w)  wizard ;;
+      a)  if installed; then accounts_menu; else warn "install first (Enter), the logins are offered right after"; fi ;;
       s)  save_settings; ok "saved to $CONF"; exit 0 ;;
       q)  echo "  nothing changed."; exit 0 ;;
-      *[!0-9]*) warn "type a number, Enter, w, s or q" ;;
+      *[!0-9]*) warn "type a number, Enter, w, a, s or q" ;;
       *)  edit_setting "$a" ;;
     esac
   done
@@ -382,6 +418,10 @@ JOBS_FILE=$S_DATA_DIR/jobs.json
 SESSION_CONFIG_DIR=/run/ripstream/sessions
 APK_PATH=$S_PREFIX/dist/rip-stream.apk
 DEEZER_QUALITY=$(quality_num)
+TIDAL_QUALITY=$(tidal_num)
+QOBUZ_QUALITY=$(qobuz_num)
+DEFAULT_SOURCE=$S_DEFAULT_SOURCE
+ACCOUNTS_FILE=$ETC/accounts.json
 MIN_MATCH_SCORE=$S_MATCH
 RIPSTREAM_HOST=$S_HOST
 RIPSTREAM_PORT=$S_PORT
@@ -397,7 +437,7 @@ write_streamrip_conf() {
          -e "s#^downloads_path = .*#downloads_path = \"$S_DATA_DIR/downloads.db\"#" \
          -e "s#^failed_downloads_path = .*#failed_downloads_path = \"$S_DATA_DIR/failed_downloads.db\"#" \
          -e "s#^video_downloads_folder = .*#video_downloads_folder = \"$S_DATA_DIR/videos\"#" "$f"
-  ok "$f ${D}(no ARL inside: each user sends their own)${N}"
+  ok "$f ${D}(no logins inside: server accounts live in $ETC/accounts.json)${N}"
 }
 
 install_navidrome_docker() { # native mode only
@@ -420,7 +460,7 @@ install_native() {
 
   step "Program files ($S_PREFIX)"
   mkdir -p "$S_PREFIX/server" "$S_PREFIX/dist" "$ETC" "$S_DATA_DIR" "$S_MUSIC_ROOT/FLAC"
-  cp -r "$REPO/server/app.py" "$REPO/server/static" "$S_PREFIX/server/"
+  cp -r "$REPO/server/app.py" "$REPO/server/accounts.py" "$REPO/server/static" "$S_PREFIX/server/"
   [ -x "$S_PREFIX/venv/bin/python" ] || python3 -m venv "$S_PREFIX/venv"
   "$S_PREFIX/venv/bin/pip" install -q --upgrade pip
   "$S_PREFIX/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"
@@ -470,6 +510,9 @@ DATA_DIR=$S_DATA_DIR
 PUID=1000
 PGID=1000
 DEEZER_QUALITY=$(quality_num)
+TIDAL_QUALITY=$(tidal_num)
+QOBUZ_QUALITY=$(qobuz_num)
+DEFAULT_SOURCE=$S_DEFAULT_SOURCE
 MIN_MATCH_SCORE=$S_MATCH
 SPOTIFY_CLIENT_ID=$S_SPOTIFY_ID
 SPOTIFY_CLIENT_SECRET=$S_SPOTIFY_SECRET
@@ -531,7 +574,7 @@ setup_expose() {
       fi ;;
     cloudflare)
       step "Cloudflare Tunnel"
-      if [ -z "$S_CF_TOKEN" ]; then warn "no tunnel token set (setting 19)"; return; fi
+      if [ -z "$S_CF_TOKEN" ]; then warn "no tunnel token set (setting 22)"; return; fi
       need_docker
       docker rm -f ripstream-cloudflared >/dev/null 2>&1 || true
       docker run -d --name ripstream-cloudflared --restart unless-stopped --network host \
@@ -541,7 +584,7 @@ setup_expose() {
       [ "$S_ND_MODE" = install ] && hint "For other music apps add e.g. music.<domain> → HTTP → localhost:$S_ND_PORT" ;;
     nginx)
       step "nginx + Let's Encrypt"
-      [ -n "$S_DOMAIN" ] || { warn "no domain set (setting 18)"; return; }
+      [ -n "$S_DOMAIN" ] || { warn "no domain set (setting 21)"; return; }
       case "$OS" in
         apt) apt-get install -y -qq nginx certbot python3-certbot-nginx >/dev/null ;;
         dnf) dnf install -y -q nginx certbot python3-certbot-nginx ;;
@@ -596,6 +639,47 @@ build_apk() {
      || warn "APK build failed: run scripts/build-apk.sh by hand (docs/ANDROID.md)"
 }
 
+# ------------------------------------------------------------------ accounts
+installed() { if [ "$S_MODE" = docker ]; then [ -f "$REPO/.env" ]; else [ -f "$S_PREFIX/server/accounts.py" ]; fi; }
+run_accounts() { # server/accounts.py with the server's environment
+  if [ "$S_MODE" = docker ]; then
+    (cd "$REPO" && docker compose exec ripstream python /app/accounts.py "$@")
+  else
+    ( set -a; . "$ETC/ripstream.env"; set +a
+      "$S_PREFIX/venv/bin/python" "$S_PREFIX/server/accounts.py" "$@" )
+  fi
+}
+accounts_menu() {
+  local a v
+  while :; do
+    printf '\n%sServer accounts%s %s(used by every user who has not connected their own)%s\n' "$B" "$N" "$D" "$N"
+    run_accounts status || warn "could not read the accounts (is the server installed?)"
+    printf '\n  %s1%s Deezer   paste the "arl" cookie from deezer.com (docs/SETUP.md, step 5)\n' "$B" "$N"
+    printf '  %s2%s Qobuz    email + password (Studio/Sublime plan to download)\n' "$B" "$N"
+    printf '  %s3%s Tidal    open a login link, approve, done\n' "$B" "$N"
+    printf '  %s4%s Spotify  login link for private playlists (needs the Spotify API keys)\n' "$B" "$N"
+    printf '  %sr%s remove one   %sd%s default source (%s)   %s[Enter]%s done\n' "$B" "$N" "$B" "$N" "$S_DEFAULT_SOURCE" "$B" "$N"
+    read -r -p "  > " a || a=""
+    case "$a" in
+      "") return 0 ;;
+      1) run_accounts deezer || true ;;
+      2) run_accounts qobuz || true ;;
+      3) run_accounts tidal || true ;;
+      4) if [ -z "$S_SPOTIFY_ID" ]; then warn "set the Spotify client ID/secret first (settings 16-17)"
+         else run_accounts spotify || true; fi ;;
+      r) v=; choose v "Remove which login?" deezer "" qobuz "" tidal "" spotify ""
+         run_accounts remove "$v" || true ;;
+      d) choose_source S_DEFAULT_SOURCE "Default source:"; save_settings
+         if [ "$S_MODE" = docker ]; then sed -i "s/^DEFAULT_SOURCE=.*/DEFAULT_SOURCE=$S_DEFAULT_SOURCE/" "$REPO/.env"
+           (cd "$REPO" && docker compose up -d ripstream >/dev/null 2>&1)
+         else sed -i "s/^DEFAULT_SOURCE=.*/DEFAULT_SOURCE=$S_DEFAULT_SOURCE/" "$ETC/ripstream.env"
+           systemctl restart ripstream 2>/dev/null || true; fi
+         ok "default source: $S_DEFAULT_SOURCE" ;;
+      *) warn "type 1-4, r, d or Enter" ;;
+    esac
+  done
+}
+
 uninstall() {
   load_settings || true
   step "Uninstalling Rip Stream"
@@ -623,6 +707,7 @@ while [ $# -gt 0 ]; do
     --settings) ACTION=menu ;;
     --wizard) ACTION=wizard ;;
     --uninstall) ACTION=uninstall ;;
+    --accounts) ACTION=accounts ;;
     -y|--yes) YES=1 ;;
     --no-service) WITH_SERVICE=0 ;;
     --docker) S_MODE=docker ;;
@@ -640,13 +725,16 @@ while [ $# -gt 0 ]; do
     --navidrome-data) S_ND_DATA=$2; shift ;;
     --quality) S_QUALITY=$2; shift ;;
     --match-score) S_MATCH=$2; shift ;;
+    --default-source) S_DEFAULT_SOURCE=$2; shift ;;
+    --tidal-quality) S_TIDAL_QUALITY=$2; shift ;;
+    --qobuz-quality) S_QOBUZ_QUALITY=$2; shift ;;
     --cli-name) S_CLI_NAME=$2; shift ;;
     --cli-dir) S_CLI_DIR=$2; shift ;;
     --expose) S_EXPOSE=$2; shift ;;
     --domain) S_DOMAIN=$2; shift ;;
     --public-url) S_PUBLIC_URL=$2; shift ;;
     --build-apk) S_BUILD_APK=$2; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -654,11 +742,18 @@ done
 
 [ "$(id -u)" = 0 ] || die "run as root: sudo $0"
 [ "$ACTION" = uninstall ] && uninstall
+if [ "$ACTION" = accounts ]; then
+  installed || die "install Rip Stream first: sudo $0"
+  accounts_menu; exit 0
+fi
 
 # validate values that may come from flags / saved file
 case "$S_MODE" in native|docker) ;; *) die "--mode must be native or docker" ;; esac
 case "$S_ND_MODE" in install|existing|none) ;; *) die "--navidrome must be install, existing or none" ;; esac
 case "$S_QUALITY" in flac|mp3-320|mp3-128) ;; *) die "--quality must be flac, mp3-320 or mp3-128" ;; esac
+case "$S_DEFAULT_SOURCE" in deezer|qobuz|tidal|youtube|soundcloud) ;; *) die "--default-source must be deezer, qobuz, tidal, youtube or soundcloud" ;; esac
+case "$S_TIDAL_QUALITY" in hires|flac|aac) ;; *) die "--tidal-quality must be hires, flac or aac" ;; esac
+case "$S_QOBUZ_QUALITY" in hires|hires-96|flac|mp3-320) ;; *) die "--qobuz-quality must be hires, hires-96, flac or mp3-320" ;; esac
 case "$S_EXPOSE" in none|tailscale|cloudflare|nginx) ;; *) die "--expose must be none, tailscale, cloudflare or nginx" ;; esac
 
 if [ "$YES" = 1 ] || [ "$INTERACTIVE" = 0 ]; then
@@ -685,6 +780,13 @@ install_cli
 setup_expose
 build_apk
 
+if [ "$YES" = 0 ] && [ "$INTERACTIVE" = 1 ]; then
+  step "Music service logins"
+  hint "Log the server in once and every user can rip without their own account."
+  hint "YouTube and SoundCloud need nothing. Skip with Enter; later: sudo $0 --accounts"
+  accounts_menu
+fi
+
 LAN=$(hostname -I 2>/dev/null | awk '{print $1}')
 printf '\n%s✓ Done.%s Settings saved in %s — change them any time: %ssudo %s --settings%s\n' "$G$B" "$N" "$CONF" "$B" "$0" "$N"
 cat <<EOF
@@ -694,8 +796,11 @@ EOF
 n=1
 [ "$S_ND_MODE" = install ] && { echo "  $n. Open Navidrome and create your admin user: http://${LAN:-<server>}:$S_ND_PORT"
   [ "$S_HOST" = 127.0.0.1 ] && echo "     (bound to 127.0.0.1: use  ssh -L $S_ND_PORT:127.0.0.1:$S_ND_PORT <server>  then http://localhost:$S_ND_PORT)"; n=$((n+1)); }
-echo "  $n. Get your Deezer ARL (docs/SETUP.md, step 5)."; n=$((n+1))
+case "$S_DEFAULT_SOURCE" in youtube|soundcloud) ;; *)
+  if ! run_accounts status-json 2>/dev/null | grep -q "\"$S_DEFAULT_SOURCE\""; then
+    echo "  $n. Log the server in to ${S_DEFAULT_SOURCE^}: sudo $0 --accounts  (or each user in the app)"; n=$((n+1)); fi ;;
+esac
 [ "$S_EXPOSE" = none ] && { echo "  $n. Make the server reachable from your phone (docs/EXPOSE.md)."; n=$((n+1)); }
 [ "$S_BUILD_APK" = yes ] || { echo "  $n. Build the app: ./scripts/build-apk.sh --server ${S_PUBLIC_URL:-<address>} --publish"; n=$((n+1)); }
-echo "  $n. In the app: Server = ${S_PUBLIC_URL:-<address>}, your Navidrome login, the ARL."
+echo "  $n. In the app: Server = ${S_PUBLIC_URL:-<address>}, your Navidrome login (ARL optional with a server account)."
 echo

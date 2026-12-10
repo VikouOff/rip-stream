@@ -44,7 +44,9 @@ Create `~/.config/streamrip-cli.json` (mode 600) for the user that runs it:
 }
 ```
 
-and put the ARL (just the 192 characters) in the `arl_file`:
+If the admin set up [server accounts](SOURCES.md#server-accounts), that's all:
+leave out `arl_file`. Otherwise put your own ARL (just the 192 characters) in
+the `arl_file`:
 
 ```sh
 install -m 600 /dev/null ~/.config/streamrip-cli.json   # then edit it
@@ -64,12 +66,12 @@ Optional keys:
 ## Sources
 
 `-s` / `--source NAME` picks where the audio is downloaded from for this run;
-`"source"` in the config sets the default (Deezer otherwise). What each needs
+`"source"` in the config sets your default (the server's `DEFAULT_SOURCE` otherwise). What each needs
 (subscriptions, DRM limits) is in [SOURCES.md](SOURCES.md).
 
 ```sh
 rip-stream --sources
-✓ deezer      FLAC 16/44.1 (Premium) · MP3 128 (free)
+✓ deezer      FLAC 16/44.1 (Premium) · MP3 128 (free) [default] [server account]
 · qobuz       FLAC up to 24-bit/192 kHz  (Qobuz Studio/Sublime subscription …)
 · tidal       FLAC 16/44.1, up to 24-bit (HiFi Plus)  (Tidal subscription …)
 ✓ youtube     Opus/AAC ~128-160 kbps (lossy)
