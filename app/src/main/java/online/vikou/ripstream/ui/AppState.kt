@@ -3,7 +3,14 @@ package online.vikou.ripstream.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import online.vikou.ripstream.lidarr.Choice
+import online.vikou.ripstream.lidarr.Lidarr
+import online.vikou.ripstream.lidarr.LidarrConfig
+import online.vikou.ripstream.lidarr.LidarrJobs
+import online.vikou.ripstream.lidarr.RootFolder
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,8 +40,18 @@ class AppState(private val context: Context) {
     var sourceBusy by mutableStateOf<String?>(null)  // "qobuz" / "tidal" while connecting
     var sourceMessage by mutableStateOf<String?>(null)
 
+    // Lidarr mode: what the Lidarr server offers (Settings pickers)
+    val lidarrMode get() = prefs.isLidarr
+    var lidarrRoots by mutableStateOf<List<RootFolder>>(emptyList())
+    var lidarrQualities by mutableStateOf<List<Choice>>(emptyList())
+    var lidarrMetadatas by mutableStateOf<List<Choice>>(emptyList())
+    var lidarrVersion by mutableStateOf("")
+
+    private fun lidarr() = Lidarr(prefs.lidarrConfig)
+
     suspend fun refresh() {
         if (!connected) return
+        if (lidarrMode) return refreshLidarr()
         try {
             jobs = api.jobs()
             val running = jobs.firstOrNull { it.status == "running" } ?: jobs.firstOrNull { it.isActive }
@@ -46,6 +63,62 @@ class AppState(private val context: Context) {
             error = e.message
         } catch (e: Exception) {
             error = "Server unreachable. Check your connection."
+        }
+    }
+
+    private suspend fun refreshLidarr() = withContext(Dispatchers.IO) {
+        try {
+            val l = lidarr()
+            if (lidarrVersion.isBlank()) lidarrVersion = l.status().optString("version")
+            jobs = LidarrJobs.refreshAll(context, l).map { it.toJob() }
+            active = jobs.firstOrNull { it.status == "running" } ?: jobs.firstOrNull { it.status == "queued" }
+            freeBytes = l.freeBytes()
+            error = null
+        } catch (e: online.vikou.ripstream.lidarr.Net.HttpException) {
+            jobs = LidarrJobs.all(context).map { it.toJob() }
+            error = if (e.code == 401) "Lidarr refused the API key" else "Lidarr: ${e.message}"
+        } catch (e: Exception) {
+            jobs = LidarrJobs.all(context).map { it.toJob() }
+            error = "Lidarr unreachable. Check your connection."
+        }
+    }
+
+    /** Checks the address + API key, loads root folders and profiles, picks sensible defaults. */
+    suspend fun connectLidarr(url: String, key: String): String? = withContext(Dispatchers.IO) {
+        val clean = url.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
+        try {
+            val l = Lidarr(LidarrConfig(clean, key.trim()))
+            val st = l.status()
+            if (st.optString("appName").isNotBlank() && !st.optString("appName").equals("Lidarr", true))
+                return@withContext "That's ${st.optString("appName")}, not Lidarr"
+            val roots = l.rootFolders()
+            if (roots.isEmpty()) return@withContext "Lidarr has no root folder yet: add one in Lidarr → Settings → Media Management"
+            val q = l.qualityProfiles(); val m = l.metadataProfiles()
+            val cur = prefs.settings.value
+            prefs.update {
+                it.copy(backend = "lidarr", lidarrUrl = clean,
+                    lidarrRoot = roots.firstOrNull { r -> r.path == cur.lidarrRoot }?.path ?: roots.first().path,
+                    lidarrQuality = q.firstOrNull { c -> c.id == cur.lidarrQuality }?.id
+                        ?: q.firstOrNull { c -> c.name.contains("lossless", true) }?.id ?: q.first().id,
+                    lidarrMetadata = m.firstOrNull { c -> c.id == cur.lidarrMetadata }?.id
+                        ?: m.firstOrNull { c -> c.name.equals("Standard", true) }?.id ?: m.first().id)
+            }
+            prefs.lidarrKey = key.trim()
+            lidarrRoots = roots; lidarrQualities = q; lidarrMetadatas = m; lidarrVersion = st.optString("version")
+            connected = true
+            null
+        } catch (e: online.vikou.ripstream.lidarr.Net.HttpException) {
+            when (e.code) { 401 -> "Wrong API key (Lidarr → Settings → General → Security)"; 404 -> "No Lidarr API at this address (check the URL base, e.g. /lidarr)"; else -> "Lidarr: ${e.message}" }
+        } catch (e: Exception) {
+            "Can't reach $clean. Check the address and your connection (Tailscale on?)."
+        }
+    }
+
+    suspend fun loadLidarrOptions() = withContext(Dispatchers.IO) {
+        runCatching {
+            val l = lidarr()
+            lidarrRoots = l.rootFolders(); lidarrQualities = l.qualityProfiles(); lidarrMetadatas = l.metadataProfiles()
+            lidarrVersion = l.status().optString("version")
         }
     }
 
@@ -142,12 +215,15 @@ class AppState(private val context: Context) {
 
     fun rip(input: String) {
         if (input.isBlank()) return
-        RipWorker.enqueue(context, input.trim(), ripSource)
+        RipWorker.enqueue(context, input.trim(), if (lidarrMode) "lidarr" else ripSource)
         pendingInput = ""
         tab = Tab.Queue
     }
 
     suspend fun control(job: Job, action: String) {
+        if (lidarrMode) {   // only "remove from this list": what's in Lidarr stays there
+            LidarrJobs.remove(context, job.id); refresh(); return
+        }
         try {
             when (action) {
                 "pause" -> api.pause(job.id)
@@ -162,6 +238,7 @@ class AppState(private val context: Context) {
 
     suspend fun toggleDetails(job: Job) {
         if (expanded?.id == job.id) { expanded = null; return }
+        if (lidarrMode) { expanded = job; return }
         expanded = runCatching { api.job(job.id) }.getOrDefault(job)
     }
 
@@ -169,5 +246,7 @@ class AppState(private val context: Context) {
         prefs.signOut()
         connected = false
         jobs = emptyList(); active = null; freeBytes = null; sources = emptyList()
+        lidarrRoots = emptyList(); lidarrVersion = ""
+        online.vikou.ripstream.lidarr.LidarrWatchWorker.stop(context)
     }
 }

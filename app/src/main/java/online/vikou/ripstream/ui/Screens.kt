@@ -126,15 +126,19 @@ fun ConnectScreen(state: AppState) {
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var advanced by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(s.backend) }
     val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars)) {
         Screen {
             Header("RIP STREAM", null)
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
             T("Connect", Type.display)
-            T("your server.", Type.display, P.muted)
-            Spacer(Modifier.height(26.dp))
+            T(if (mode == "lidarr") "your Lidarr." else "your server.", Type.display, P.muted)
+            Spacer(Modifier.height(20.dp))
+            Segmented(listOf("ripstream" to "Rip Stream server", "lidarr" to "Lidarr"), mode) { mode = it; err = null }
+            Spacer(Modifier.height(14.dp))
+            if (mode == "lidarr") { LidarrConnect(state); return@Screen }
             Card(padding = 0.dp) {
                 Column {
                     Field("Server", server, { server = it }, mono = true)
@@ -172,11 +176,49 @@ fun ConnectScreen(state: AppState) {
                 enabled = !busy && user.isNotBlank() && pw.isNotBlank(),
                 onClick = {
                     busy = true; err = null
-                    scope.launch { err = state.connect(user, pw, arl, server, navidrome); busy = false }
+                    scope.launch {
+                        state.prefs.update { it.copy(backend = "ripstream") }
+                        err = state.connect(user, pw, arl, server, navidrome); busy = false
+                    }
                 },
             )
         }
     }
+}
+
+@Composable
+private fun ColumnScope.LidarrConnect(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    var url by remember { mutableStateOf(s.lidarrUrl.ifBlank { "http://" }) }
+    var key by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Card(padding = 0.dp) {
+        Column {
+            Field("Lidarr address", url, { url = it }, mono = true)
+            Divider()
+            Field("API key", key, { key = it }, secret = true)
+        }
+    }
+    T(
+        "No Rip Stream server needed: shared links are read on this phone and added to Lidarr, which downloads them with your indexers and download client. " +
+            "The API key is in Lidarr → Settings → General → Security. Address: what you open in the browser, e.g. http://192.168.1.10:8686 (with its URL base, e.g. /lidarr, if you set one).",
+        Type.small, P.muted, Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
+    )
+    if (err != null) {
+        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.Top) {
+            Box(Modifier.padding(top = 6.dp)) { Dot() }
+            Spacer(Modifier.width(10.dp))
+            T(err!!, Type.small, P.fg)
+        }
+    }
+    Spacer(Modifier.weight(1f).heightIn(min = 24.dp))
+    PillButton(
+        if (busy) "Connecting…" else "Connect to Lidarr",
+        enabled = !busy && url.length > 8 && key.isNotBlank(),
+        onClick = { busy = true; err = null; scope.launch { err = state.connectLidarr(url, key); busy = false } },
+    )
 }
 
 // ----------------------------------------------------------------- Home
@@ -203,8 +245,8 @@ fun HomeScreen(state: AppState) {
     Screen {
         Header("RIP STREAM", if (state.error == null) "online" else "offline", if (state.error == null) P.fg else P.accent)
         Spacer(Modifier.height(32.dp))
-        T("Paste a link.", Type.display)
-        T("Get the FLAC.", Type.display, P.muted)
+        T(if (state.lidarrMode) "Share a link." else "Paste a link.", Type.display)
+        T(if (state.lidarrMode) "Lidarr gets it." else "Get the FLAC.", Type.display, P.muted)
         Spacer(Modifier.height(26.dp))
 
         Row(
@@ -224,13 +266,16 @@ fun HomeScreen(state: AppState) {
             IconButton(Icon.Paste, "Paste", { clipboard.getText()?.text?.let { input = it } }, background = P.bg)
         }
         Spacer(Modifier.height(14.dp))
-        SourcePicker(state, state.ripSource) { id ->
+        if (state.lidarrMode) {
+            T("Artists and albums are added to Lidarr; a song or playlist adds the albums it's on.",
+                Type.small.copy(fontSize = 12.sp), P.muted)
+        } else SourcePicker(state, state.ripSource) { id ->
             if (state.available(id)) state.ripSource = id
             else { state.sourceMessage = "Connect ${Source.name(id)} first"; state.tab = Tab.Settings }
         }
         if (input.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
-            PillButton("Rip it", { state.rip(input); input = "" })
+            PillButton(if (state.lidarrMode) "Add to Lidarr" else "Rip it", { state.rip(input); input = "" })
         }
 
         val c = clip
@@ -248,7 +293,7 @@ fun HomeScreen(state: AppState) {
                     Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(P.bg)
                         .clickable(role = Role.Button) { state.rip(c); clip = null },
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-                ) { Dot(); Spacer(Modifier.width(10.dp)); T("Rip it", Type.body, P.fg) }
+                ) { Dot(); Spacer(Modifier.width(10.dp)); T(if (state.lidarrMode) "Add to Lidarr" else "Rip it", Type.body, P.fg) }
             }
         }
 
@@ -263,7 +308,8 @@ fun HomeScreen(state: AppState) {
             }
         } else {
             T(
-                "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It rips in the background and tells you when it's done.",
+                if (state.lidarrMode) "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It's added to Lidarr and you're told when it's in your library."
+                else "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It rips in the background and tells you when it's done.",
                 Type.small, P.muted, Modifier.padding(top = 30.dp),
             )
         }
@@ -271,7 +317,7 @@ fun HomeScreen(state: AppState) {
         state.freeBytes?.let { free ->
             Spacer(Modifier.height(24.dp))
             Row(Modifier.fillMaxWidth()) {
-                T("Server storage", Type.small, P.muted, Modifier.weight(1f))
+                T(if (state.lidarrMode) "Lidarr storage" else "Server storage", Type.small, P.muted, Modifier.weight(1f))
                 T("${free / 1_073_741_824} GB free", Type.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
             }
         }
@@ -286,7 +332,9 @@ private fun JobRow(j: Job) {
             val sub = listOfNotNull(
                 platformOf(j.input),
                 j.kind.ifBlank { null }?.replaceFirstChar { it.uppercase() },
-                when { j.paused -> "Paused"; j.status == "queued" -> "Waiting"; j.status == "running" -> "Ripping"
+                when { j.paused -> "Paused"; j.status == "queued" -> "Waiting"
+                    j.status == "running" -> if (j.source == "lidarr") "Downloading" else "Ripping"
+                    j.status == "wanted" -> "Wanted in Lidarr"
                     j.status == "failed" -> "Failed"; j.status == "cancelled" -> "Cancelled"
                     j.missing.isNotEmpty() -> "${j.missing.size} not found"; else -> null },
             ).joinToString(" · ")
@@ -309,11 +357,11 @@ fun QueueScreen(state: AppState) {
     val a = state.active
     val scope = rememberCoroutineScope()
     Screen {
-        Header("QUEUE", when { a == null -> "Idle"; a.paused -> "Paused"; else -> "Ripping" }, if (a != null) P.accent else P.muted)
+        Header("QUEUE", when { a == null -> "Idle"; a.paused -> "Paused"; state.lidarrMode -> "Lidarr"; else -> "Ripping" }, if (a != null) P.accent else P.muted)
         if (a == null) {
             Spacer(Modifier.height(32.dp))
-            T("Nothing ripping.", Type.display)
-            T("Share a link to start.", Type.display, P.muted)
+            T(if (state.lidarrMode) "Nothing downloading." else "Nothing ripping.", Type.display)
+            T(if (state.lidarrMode && state.jobs.any { it.status == "wanted" }) "Lidarr is searching." else "Share a link to start.", Type.display, P.muted)
         } else {
             Spacer(Modifier.height(24.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -347,14 +395,14 @@ fun QueueScreen(state: AppState) {
         if (a != null) {
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (a.status == "running") {
+                if (a.status == "running" && !state.lidarrMode) {
                     PillButton(
                         if (a.paused) "Resume" else "Pause",
                         { scope.launch { state.control(a, if (a.paused) "resume" else "pause") } },
                         Modifier.weight(1f), filled = false, dot = false, height = 48.dp,
                     )
                 }
-                PillButton("Cancel", { scope.launch { state.control(a, "cancel") } },
+                PillButton(if (state.lidarrMode) "Remove from list" else "Cancel", { scope.launch { state.control(a, "cancel") } },
                     Modifier.weight(1f), filled = false, dot = false, height = 48.dp)
             }
         }
@@ -364,7 +412,11 @@ fun QueueScreen(state: AppState) {
             SectionLabel("History")
             others.forEachIndexed { i, j ->
                 Box(Modifier.clickable { scope.launch { state.toggleDetails(j) } }) { JobRow(j) }
-                state.expanded?.takeIf { it.id == j.id }?.let { JobDetails(it) }
+                state.expanded?.takeIf { it.id == j.id }?.let {
+                    JobDetails(it)
+                    if (state.lidarrMode) T("Remove from list", Type.small, P.accent,
+                        Modifier.clickable(role = Role.Button) { scope.launch { state.control(it, "cancel") } }.padding(bottom = 12.dp))
+                }
                 if (i < others.size - 1) Divider()
             }
         }
@@ -379,7 +431,7 @@ private fun JobDetails(j: Job) {
         if (j.playlist.isNotBlank()) T("Playlist: ${j.playlist}", Type.small, P.muted)
         if (j.error.isNotBlank()) T(j.error, Type.small, P.accent)
         if (j.missing.isNotEmpty()) {
-            T("Not found on Deezer", Type.label, P.fg, Modifier.padding(top = 10.dp, bottom = 4.dp))
+            T(if (j.source == "lidarr") "Not found in Lidarr" else "Not found on ${online.vikou.ripstream.Source.name(j.source)}", Type.label, P.fg, Modifier.padding(top = 10.dp, bottom = 4.dp))
             j.missing.forEach { m ->
                 Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     Dot(P.accent, 5.dp); Spacer(Modifier.width(10.dp)); T(m, Type.small, maxLines = 1)
@@ -451,27 +503,34 @@ fun SettingsScreen(state: AppState) {
                 Toggle("Notify when done", "Including when the playlist is ready", s.notify) { v -> update { it.copy(notify = v) } }
                 Divider()
                 Toggle("Wi-Fi only", "Hold shares until you're on Wi-Fi", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } }
-                Divider()
-                Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
+                if (!state.lidarrMode) {
+                    Divider()
+                    Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
+                }
             }
         }
 
-        SourcesSection(state)
+        if (state.lidarrMode) LidarrSection(state) else SourcesSection(state)
 
-        SectionLabel("Server")
+        SectionLabel(if (state.lidarrMode) "Lidarr" else "Server")
         Card(padding = 0.dp) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Dot(if (state.error == null) P.fg else P.accent, 8.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        T("${s.username} · ${if (state.error == null) "connected" else "offline"}", Type.body)
-                        T(s.serverUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
+                        if (state.lidarrMode) {
+                            T("Lidarr ${state.lidarrVersion} · ${if (state.error == null) "connected" else "offline"}", Type.body)
+                            T(s.lidarrUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
+                        } else {
+                            T("${s.username} · ${if (state.error == null) "connected" else "offline"}", Type.body)
+                            T(s.serverUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
+                        }
                     }
                 }
                 Divider()
                 Box(Modifier.fillMaxWidth().clickable(role = Role.Button) { state.signOut() }.padding(16.dp)) {
-                    T("Sign out", Type.body, P.accent)
+                    T(if (state.lidarrMode) "Disconnect (switch to Rip Stream or another Lidarr)" else "Sign out (switch to Lidarr or another server)", Type.body, P.accent)
                 }
             }
         }
@@ -509,6 +568,57 @@ private fun Chip(label: String, selected: Boolean, color: Color, inner: Boolean 
     }
 }
 
+
+@Composable
+fun LidarrSection(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    val update = state.prefs::update
+    LaunchedEffect(Unit) { if (state.lidarrRoots.isEmpty()) state.loadLidarrOptions() }
+
+    SectionLabel("Adding to Lidarr")
+    Card {
+        Column {
+            T("Root folder", Type.small.copy(fontSize = 12.sp), P.muted)
+            state.lidarrRoots.forEach { r ->
+                ChoiceRow(r.path, "${r.freeBytes / 1_073_741_824} GB free", s.lidarrRoot == r.path) { update { it.copy(lidarrRoot = r.path) } }
+            }
+            Spacer(Modifier.height(12.dp))
+            T("Quality profile", Type.small.copy(fontSize = 12.sp), P.muted)
+            state.lidarrQualities.forEach { q ->
+                ChoiceRow(q.name, null, s.lidarrQuality == q.id) { update { it.copy(lidarrQuality = q.id) } }
+            }
+            Spacer(Modifier.height(12.dp))
+            T("Metadata profile", Type.small.copy(fontSize = 12.sp), P.muted)
+            state.lidarrMetadatas.forEach { m ->
+                ChoiceRow(m.name, null, s.lidarrMetadata == m.id) { update { it.copy(lidarrMetadata = m.id) } }
+            }
+            if (state.lidarrRoots.isEmpty()) T("Loading from Lidarr…", Type.small, P.muted)
+        }
+    }
+    SectionLabel("When you share an artist")
+    Segmented(listOf("all" to "All", "latest" to "Latest", "future" to "New only", "none" to "Just add"), s.lidarrArtistMonitor) { v ->
+        update { it.copy(lidarrArtistMonitor = v) }
+    }
+    T(when (s.lidarrArtistMonitor) {
+        "all" -> "Every album is monitored and searched."
+        "latest" -> "Only the latest album is downloaded; new releases too."
+        "future" -> "Nothing now, but every new release is downloaded."
+        else -> "The artist is added to Lidarr, nothing is downloaded."
+    } + " Songs and albums always download their album; a playlist adds every album it contains.",
+        Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
+}
+
+@Composable
+private fun ChoiceRow(name: String, hint: String?, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(role = Role.RadioButton, onClick = onClick)
+        .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(18.dp).clip(CircleShape).border(2.dp, if (selected) P.fg else P.line, CircleShape),
+            contentAlignment = Alignment.Center) { if (selected) Box(Modifier.size(8.dp).clip(CircleShape).background(P.accent)) }
+        Spacer(Modifier.width(12.dp))
+        T(name, Type.body, modifier = Modifier.weight(1f), maxLines = 1)
+        if (hint != null) T(hint, Type.small.copy(fontSize = 12.sp), P.muted)
+    }
+}
 
 /** Row of download sources. Unavailable ones (account not connected) are dimmed. */
 @Composable

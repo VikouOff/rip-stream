@@ -53,7 +53,9 @@ over `adb`.
 
 ## Install on the phone
 
-1. On the phone, open `https://<server>/download/rip-stream.apk`
+1. Download `rip-stream.apk` from the
+   [Releases page](https://github.com/VikouOff/rip-stream/releases/latest), or
+   open `https://<server>/download/rip-stream.apk`
    (`https://music.example.com/rip/download/rip-stream.apk` with the `/rip`
    layout, `http://100.x.y.z:5050/download/rip-stream.apk` over Tailscale).
    Or copy the APK any way you like (`adb install app-release.apk`, Drive, USB…).
@@ -65,6 +67,10 @@ Updating: build again, publish, download and install over the old one.
 Settings and login are kept.
 
 ## Connect
+
+The first screen has a switch: **Rip Stream server** (below) or **Lidarr**.
+Lidarr mode needs no Rip Stream server, only your Lidarr address and API key:
+see [LIDARR.md](LIDARR.md). To switch later: Settings → Disconnect.
 
 | Field | Value |
 |---|---|
@@ -125,6 +131,10 @@ app/src/main/
     ActionReceiver.kt      Pause / Resume / Cancel notification buttons
     Api.kt                 HTTP client for the server API (auto re-login)
     Prefs.kt               settings + Keystore-encrypted secrets
+    lidarr/Net.kt          small HTTP helper (redirects, page meta tags)
+    lidarr/LinkResolver.kt reads a shared link on the phone: artist/album/song/playlist
+    lidarr/Lidarr.kt       Lidarr API v1 client: find, add + monitor + search, progress
+    lidarr/LidarrJobs.kt   Lidarr-mode job list and the 15-minute "it's done" check
     ui/AppState.kt         UI state, refresh loop
     ui/Screens.kt          Connect, Home, Queue, Settings screens
     ui/Components.kt       buttons, fields, toggles, dot-grid, icons

@@ -23,7 +23,13 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import online.vikou.ripstream.lidarr.LJob
+import online.vikou.ripstream.lidarr.Lidarr
+import online.vikou.ripstream.lidarr.LidarrJobs
+import online.vikou.ripstream.lidarr.LidarrWatchWorker
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -39,10 +45,11 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
     private val notifId = (inputData.getString(KEY_INPUT) ?: id.toString()).hashCode()
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
-        foreground(progressNotification(null, "Sending to the server…", null, 0, 0, false))
+        foreground(progressNotification(null, if (prefs.isLidarr) "Sending to Lidarr…" else "Sending to the server…", null, 0, 0, false))
 
     override suspend fun doWork(): Result {
         val input = inputData.getString(KEY_INPUT) ?: return Result.failure()
+        if (prefs.isLidarr) return lidarrWork(input)
         // A retry follows the server job it already created instead of creating a second one.
         var jobId = JobIds.get(applicationContext, id.toString())
         runCatching { setForeground(getForegroundInfo()) }
@@ -80,6 +87,42 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
         } catch (e: IOException) {
             return Result.retry()
         }
+    }
+
+    /** Lidarr mode: read the link on the phone, add the album/artist to Lidarr, follow it for a while. */
+    private suspend fun lidarrWork(input: String): Result = withContext(Dispatchers.IO) {
+        runCatching { setForeground(getForegroundInfo()) }
+        val lidarr = Lidarr(prefs.lidarrConfig)
+        // A retry continues the entry it already created.
+        val start = JobIds.get(applicationContext, id.toString())?.let { LidarrJobs.get(applicationContext, it) }
+            ?: LJob(input = input).also { LidarrJobs.save(applicationContext, it); JobIds.put(applicationContext, id.toString(), it.id) }
+        var job = if (start.albumIds.isEmpty() && start.artistId == 0)
+            LidarrJobs.add(applicationContext, lidarr, start.copy(status = "queued", error = "")) { j ->
+                runCatching { setForegroundAsync(foreground(progressNotification(null, j.title.ifBlank { "Lidarr" },
+                    j.current.ifBlank { "Working…" }, j.done, j.total, false))) }
+            } else start
+        if (job.status == "failed") {
+            JobIds.remove(applicationContext, id.toString())
+            if (job.error.startsWith("Can't reach")) return@withContext Result.retry()
+            notifyLidarr(applicationContext, job, failed = true)
+            return@withContext Result.success()
+        }
+        // Follow the download for up to 10 minutes; the watch worker takes over after that.
+        val until = System.currentTimeMillis() + 600_000
+        while (job.pending && System.currentTimeMillis() < until) {
+            if (job.status == "running")
+                runCatching { setForeground(foreground(progressNotification(null, job.title, job.current, job.done, job.total, false))) }
+            delay(10_000)
+            job = LidarrJobs.refresh(lidarr, job).also { LidarrJobs.save(applicationContext, it) }
+        }
+        JobIds.remove(applicationContext, id.toString())
+        if (job.status == "done") {
+            notifyLidarrDone(applicationContext, job); LidarrJobs.save(applicationContext, job.copy(notified = true))
+        } else {
+            notifyLidarr(applicationContext, job, failed = false)
+            LidarrWatchWorker.start(applicationContext)
+        }
+        Result.success()
     }
 
     private fun finish(job: Job?, input: String, error: String?): Result {
@@ -164,6 +207,40 @@ class RipWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, p
     }
 
     companion object {
+        /** "Added to Lidarr" (still waiting for a release) or "Couldn't add". */
+        fun notifyLidarr(c: Context, job: LJob, failed: Boolean) {
+            val prefs = Prefs.get(c)
+            if (!prefs.settings.value.notify) return
+            val title = if (failed) "Couldn't add ${job.title.ifBlank { job.input.take(60) }}" else "${job.title} added to Lidarr"
+            val body = if (failed) job.error else listOf(job.summary, "Lidarr downloads it as soon as it finds a release.")
+                .filter { it.isNotBlank() }.joinToString(". ")
+            post(c, job.id.hashCode(), title, body, if (failed) null else prefs.settings.value.lidarrUrl)
+        }
+
+        fun notifyLidarrDone(c: Context, job: LJob) {
+            if (!Prefs.get(c).settings.value.notify) return
+            post(c, job.id.hashCode(), "${job.title} is ready", job.summary.ifBlank { "In your library." },
+                Prefs.get(c).settings.value.lidarrUrl)
+        }
+
+        private fun post(c: Context, id: Int, title: String, body: String, lidarrUrl: String?) {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return
+            val open = PendingIntent.getActivity(c, 0,
+                Intent(c, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, "queue")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            NotificationManagerCompat.from(c).notify(id, NotificationCompat.Builder(c, App.CH_DONE)
+                .setSmallIcon(R.drawable.ic_notif).setContentTitle(title).setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(open).setAutoCancel(true)
+                .apply {
+                    if (!lidarrUrl.isNullOrBlank()) addAction(0, "Open Lidarr", PendingIntent.getActivity(c, 2,
+                        Intent(Intent.ACTION_VIEW, Uri.parse(lidarrUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE))
+                }.build())
+        }
+
         const val KEY_INPUT = "input"
         const val KEY_SOURCE = "source"
         const val TAG = "rip"

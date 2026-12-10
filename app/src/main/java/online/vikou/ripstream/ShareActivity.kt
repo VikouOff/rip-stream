@@ -26,7 +26,7 @@ class ShareActivity : Activity() {
                 )
             else -> {
                 RipWorker.enqueue(this, shared)
-                Toast.makeText(this, "Added to Rip Stream", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (prefs.isLidarr) "Sending to Lidarr" else "Added to Rip Stream", Toast.LENGTH_SHORT).show()
             }
         }
         finish()

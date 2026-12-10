@@ -30,6 +30,13 @@ data class Settings(
     /** Where songs are downloaded from: deezer | qobuz | tidal | youtube | soundcloud */
     val source: String = "",   // "" = the server's default source
     val qobuzEmail: String = "",
+    /** ripstream = send links to a Rip Stream server · lidarr = add them to Lidarr directly */
+    val backend: String = "ripstream",
+    val lidarrUrl: String = "",
+    val lidarrRoot: String = "",
+    val lidarrQuality: Int = 0,
+    val lidarrMetadata: Int = 0,
+    val lidarrArtistMonitor: String = "all",
 )
 
 /** Plain settings in SharedPreferences; password and ARL encrypted with a Keystore AES key. */
@@ -52,6 +59,12 @@ class Prefs private constructor(context: Context) {
         publicPlaylists = sp.getBoolean("publicPlaylists", true),
         source = sp.getString("source", "") ?: "",
         qobuzEmail = sp.getString("qobuzEmail", "") ?: "",
+        backend = sp.getString("backend", "ripstream") ?: "ripstream",
+        lidarrUrl = sp.getString("lidarrUrl", "") ?: "",
+        lidarrRoot = sp.getString("lidarrRoot", "") ?: "",
+        lidarrQuality = sp.getInt("lidarrQuality", 0),
+        lidarrMetadata = sp.getInt("lidarrMetadata", 0),
+        lidarrArtistMonitor = sp.getString("lidarrArtistMonitor", "all") ?: "all",
     )
 
     fun update(block: (Settings) -> Settings) {
@@ -70,6 +83,12 @@ class Prefs private constructor(context: Context) {
             .putBoolean("publicPlaylists", s.publicPlaylists)
             .putString("source", s.source)
             .putString("qobuzEmail", s.qobuzEmail.trim())
+            .putString("backend", s.backend)
+            .putString("lidarrUrl", s.lidarrUrl.trim().trimEnd('/'))
+            .putString("lidarrRoot", s.lidarrRoot)
+            .putInt("lidarrQuality", s.lidarrQuality)
+            .putInt("lidarrMetadata", s.lidarrMetadata)
+            .putString("lidarrArtistMonitor", s.lidarrArtistMonitor)
             .apply()
         _settings.value = read()
     }
@@ -91,15 +110,30 @@ class Prefs private constructor(context: Context) {
         get() = decrypt(sp.getString("tidal", null))
         set(v) = sp.edit().putString("tidal", encrypt(v)).apply()
 
+    /** Lidarr API key (Lidarr → Settings → General → Security). */
+    var lidarrKey: String
+        get() = decrypt(sp.getString("lidarrKey", null))
+        set(v) = sp.edit().putString("lidarrKey", encrypt(v)).apply()
+
+    val isLidarr: Boolean get() = settings.value.backend == "lidarr"
+
+    val lidarrConfig: online.vikou.ripstream.lidarr.LidarrConfig
+        get() = settings.value.let {
+            online.vikou.ripstream.lidarr.LidarrConfig(it.lidarrUrl, lidarrKey, it.lidarrRoot,
+                it.lidarrQuality, it.lidarrMetadata, it.lidarrArtistMonitor)
+        }
+
     var token: String
         get() = sp.getString("token", "") ?: ""
         set(v) = sp.edit().putString("token", v).apply()
 
-    val isConfigured: Boolean get() = settings.value.username.isNotBlank() && password.isNotBlank()
+    val isConfigured: Boolean get() =
+        if (isLidarr) settings.value.lidarrUrl.isNotBlank() && lidarrKey.isNotBlank() && settings.value.lidarrRoot.isNotBlank()
+        else settings.value.username.isNotBlank() && password.isNotBlank()
 
     fun signOut() {
-        sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").apply()
-        update { it.copy(username = "", qobuzEmail = "", source = "") }
+        sp.edit().remove("pw").remove("arl").remove("token").remove("qobuzPw").remove("tidal").remove("lidarrKey").apply()
+        update { it.copy(username = "", qobuzEmail = "", source = "", lidarrRoot = "") }
     }
 
     private fun key(): SecretKey {

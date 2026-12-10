@@ -20,8 +20,8 @@ android {
         applicationId = "online.vikou.ripstream"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         // Defaults shown on first launch. Set them in ~/.gradle/gradle.properties
         // (ripstream.server=https://rip.example.com, ripstream.navidromeWeb=https://music.example.com)
         // or pass -Pripstream.server=... ; see docs/ANDROID.md.
@@ -56,6 +56,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {
@@ -69,4 +70,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Network tests of the Lidarr-mode link reader (run with RIPSTREAM_NET_TESTS=1, see docs/LIDARR.md)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
