@@ -42,9 +42,10 @@ Spotify / YouTube / Apple Music / …  ──share──▶  Rip Stream app
                                                     ▼
                                     Rip Stream server (this repo, Python)
                                       resolves the link → matches on your source
-                                                    │ streamrip
+                                      (missing songs: your other sources, then YouTube)
+                                                    │ streamrip / yt-dlp
                                                     ▼
-                                    FLAC files + playlist in Navidrome
+                                    FLAC / MP3 files + playlist in Navidrome
                                                     │
                     any Subsonic app (Symfonium, Feishin, Amperfy…) plays it
 ```
@@ -56,7 +57,7 @@ polls the job and posts a notification with the result.
 
 | | |
 |---|---|
-| A Linux server | Debian/Ubuntu, Fedora, Arch or NixOS. 1 GB RAM is enough. Disk for your music. |
+| A Linux server | Debian/Ubuntu, Fedora, Arch or NixOS. 1 GB RAM is enough. Disk for your music. *(Not needed in [Lidarr mode](docs/LIDARR.md): just the app and your Lidarr.)* |
 | One download source | **Deezer Premium**, **Qobuz Studio/Sublime** or **Tidal** for FLAC; or nothing at all with YouTube / SoundCloud (lossy). See [docs/SOURCES.md](docs/SOURCES.md). |
 | An Android phone | Android 8+. |
 | Optional | A Spotify developer app (free, better Spotify support), a domain + Cloudflare, or Tailscale. |
@@ -83,6 +84,11 @@ sudo ./scripts/setup.sh -y --docker --cli-name rip --port 5050
 Then follow **[docs/SETUP.md](docs/SETUP.md)**: it walks through every step,
 from a blank server to the first download.
 
+**Just the app?** Download `rip-stream.apk` from the
+[Releases page](https://github.com/VikouOff/rip-stream/releases/latest): type
+your server's address at first start, or pick **Lidarr** ([docs/LIDARR.md](docs/LIDARR.md)).
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Documentation
 
 | Doc | What's in it |
@@ -96,6 +102,7 @@ from a blank server to the first download.
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |
 | [docs/SERVER.md](docs/SERVER.md) | Configuration variables, HTTP API, how link resolution works, every file explained |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common errors and fixes |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version (APKs on the [Releases page](https://github.com/VikouOff/rip-stream/releases)) |
 
 ## Share anything: track, album, playlist, artist
 
@@ -153,8 +160,8 @@ These are the links you can **share**. The audio is downloaded from the
 | Deezer | FLAC 16/44.1 | Deezer **Premium** (free = MP3 128) + the ARL cookie |
 | Qobuz | FLAC up to 24/192 | **Qobuz Studio/Sublime** subscription, email + password |
 | Tidal | FLAC up to 24-bit | **Tidal** subscription, log in once with a link |
-| YouTube | Opus/AAC ~128–160 kbps, lossy | nothing |
-| SoundCloud | 128 kbps, lossy | nothing (label tracks are often DRM/preview-only) |
+| YouTube | ~128–160 kbps, lossy, saved as MP3 | nothing |
+| SoundCloud | 128 kbps, lossy, saved as MP3 | nothing (label tracks are often DRM/preview-only) |
 
 **Log in once for everyone**: `sudo ./scripts/setup.sh --accounts` gives the
 server a Deezer cookie, a Qobuz login, or a Tidal / Spotify login link (Spotify
@@ -165,15 +172,19 @@ source** and each service's quality. See [docs/SOURCES.md](docs/SOURCES.md#serve
 **Not possible as a download source** (DRM): Spotify, Apple Music, Amazon
 Music, YouTube Music Premium's 256 kbps stream. Their links still work: tracks
 are matched on your source. Details in [docs/SOURCES.md](docs/SOURCES.md).
-A song your source doesn't have is reported as "missing" (the notification
-lists them).
+A song your source doesn't have is looked for on your **other sources**, then
+YouTube and SoundCloud; only songs found nowhere are reported as "missing" (the
+notification lists them). Pick **FLAC only**, **MP3 only** or **FLAC + MP3** in the
+app. See [docs/SOURCES.md](docs/SOURCES.md#missing-songs-other-sources-fallback).
 
 ## Repository layout
 
 ```
 app/                     Android app (Kotlin, Jetpack Compose)        → docs/ANDROID.md
+  …/lidarr/              Lidarr mode: links read on the phone, Lidarr + Navidrome clients → docs/LIDARR.md
 server/
-  app.py                 the server (FastAPI): link resolution, job queue, API
+  app.py                 the server (FastAPI): link resolution, sources + fallback, job queue, API
+  accounts.py            server-wide logins (Deezer, Qobuz, Tidal, Spotify) → docs/SOURCES.md
   static/                small web UI served at /
   install                CLI; you pick its name at setup (rip-stream, rip, install…) → docs/CLI.md
   requirements.txt       Python dependencies (pinned)
@@ -191,6 +202,9 @@ scripts/
   setup.sh               interactive installer + settings menu (--settings, --uninstall)
   build-apk.sh           builds and signs the APK
   update.sh              update after git pull
+tests/
+  links.tsv, links-extra.tsv      every app × link type used by the link tests → docs/LINKS.md
+  linktest.py            dry run of those links through the server (downloads nothing)
 assets/icon.svg          app icon
 docs/media/              showcase images, screenshots, installer demo (GIF + MP4)
 ```

@@ -63,8 +63,10 @@ over `adb`.
    browser: allow it, go back, **Install**.
 3. Open Rip Stream and allow **notifications** when asked.
 
-Updating: build again, publish, download and install over the old one.
-Settings and login are kept.
+Updating: install the new APK over the old one (from the
+[Releases page](https://github.com/VikouOff/rip-stream/releases/latest), or build
+again and publish). Settings and login are kept. What changed:
+[CHANGELOG.md](../CHANGELOG.md).
 
 ## Connect
 
@@ -94,7 +96,8 @@ session, the app logs in again by itself.
   SoundCloud), then **Rip**. Shows recent jobs and free space on the server.
 - **Queue**: the running job with progress, live log, **Pause / Resume** and
   **Cancel**; history below. Tap a finished job to see details and the list of
-  **missing tracks** (not found on the source).
+  **missing tracks** (found on no source; with *Try other sources* on, the log
+  says which source each song came from, e.g. `From Deezer: 3 · YouTube: 2`).
 - **Notifications**: progress with Pause/Cancel buttons while it runs; then
   "*Name* is ready" with **Open Navidrome** and **See N missing**.
 
@@ -119,6 +122,16 @@ and resumes after a reboot.
 | Sources → Format | **FLAC only**, **FLAC + MP3** (default: FLAC when the source has it, else MP3) or **MP3 only** |
 | Sources → Try other sources | On: songs missing on your source are looked for on your other sources, then YouTube and SoundCloud ([SOURCES.md](SOURCES.md#missing-songs-other-sources-fallback)) |
 | Server | Shows who's connected; **Sign out** forgets password, ARL and source logins |
+
+In **Lidarr mode** the Sources sections are replaced by Lidarr's own
+([LIDARR.md](LIDARR.md)):
+
+| Setting | Effect |
+|---|---|
+| Adding to Lidarr | Root folder, quality profile and metadata profile used for what you share |
+| When you share an artist | **All** albums, **Latest**, **New only** or **Just add** (nothing monitored) |
+| Playlists | Your Navidrome (or any Subsonic server): shared playlists are rebuilt there in order as Lidarr brings the albums |
+| Lidarr | Version and address; **Disconnect** to switch to a Rip Stream server or another Lidarr |
 
 ## Code map
 

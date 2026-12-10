@@ -61,7 +61,7 @@ that user's ARL. Settings worth knowing:
 
    | Source | Method |
    |---|---|
-   | Deezer | passed straight to streamrip |
+   | Deezer | public API: the track list with Deezer ids (an artist: the whole discography straight to streamrip) |
    | Spotify | Web API (with keys) or the public embed pages; albums matched by **UPC** on Deezer |
    | Apple Music | iTunes lookup API |
    | Tidal | Tidal's public web API (tracks carry the ISRC) |
@@ -71,7 +71,8 @@ that user's ARL. Settings worth knowing:
    | Shazam, Amazon Music, plain text | "Title by Artist" / "Artist - Title" from the page or shared text |
    | Anything else | schema.org `ld+json`, then `og:` tags of the page |
 
-3. **Match on Deezer**: by ISRC/UPC when known, otherwise a fuzzy search on
+3. **Match on the job's source** (Deezer, Qobuz, Tidal, YouTube or
+   SoundCloud): by ISRC/UPC when known, otherwise a fuzzy search on
    title + artist (score ≥ 0.55, accents and punctuation ignored). Albums are
    matched as albums, artists by exact name (then the whole discography).
 4. **Download**: `rip` with a copy of the session config (files into

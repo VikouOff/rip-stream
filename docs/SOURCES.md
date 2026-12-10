@@ -19,12 +19,13 @@ source. Tracks that can't be found are listed as **missing** at the end.
 | **Deezer** | FLAC 16-bit/44.1 kHz | Your account's `arl` cookie ([SETUP.md](SETUP.md#5-get-your-deezer-arl)) | **Deezer Premium** for FLAC. A free account only gives MP3 128 kbps |
 | **Qobuz** | FLAC up to 24-bit/192 kHz | Qobuz email + password | **Qobuz Studio or Sublime** subscription. Free/trial accounts only get 30 s previews and are refused |
 | **Tidal** | FLAC 16-bit/44.1 kHz (24-bit with HiFi Plus where available) | Log in once on tidal.com (device login: the app/CLI shows a link) | **Tidal HiFi / HiFi Plus** (now "Tidal Individual") subscription |
-| **YouTube** / YouTube Music | Opus or AAC, about 128–160 kbps (**lossy**) | Nothing | Free |
-| **SoundCloud** | MP3/Opus 128 kbps (**lossy**) | Nothing | Free. Works well for independent uploads; tracks from labels are often DRM-protected or 30 s "Go+" previews, those are skipped |
+| **YouTube** / YouTube Music | About 128–160 kbps (**lossy**), saved as MP3 | Nothing | Free |
+| **SoundCloud** | 128 kbps (**lossy**), saved as MP3 | Nothing | Free. Works well for independent uploads; tracks from labels are often DRM-protected or 30 s "Go+" previews, those are skipped |
 
-Qobuz and Tidal give the best quality. YouTube and SoundCloud are a fallback
-when you have no subscription, or for things only they have (remixes, live
-sets, uploads that aren't on streaming services).
+Qobuz and Tidal give the best quality. YouTube and SoundCloud are for when you
+have no subscription, or for things only they have (remixes, live sets, uploads
+that aren't on streaming services): songs missing on your source are looked
+for there automatically, see [below](#missing-songs-other-sources-fallback).
 
 ### Connecting a source
 

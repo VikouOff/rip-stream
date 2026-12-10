@@ -21,13 +21,15 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | Symptom | Fix |
 |---|---|
 | Stays **queued** | Jobs run one at a time: another one is running (see Queue). If none is, restart the service |
-| `no match` / tracks listed as **missing** | Not on Deezer (or under a very different title). Try `Artist - Title` by hand, or a Deezer link |
-| Only MP3 / low quality | The Deezer account isn't Premium/HiFi, or `[deezer] quality` isn't `2` in the streamrip config |
+| `no match` / tracks listed as **missing** | Not found on any source that was tried (the log says which: `not found on Deezer`, `not found on YouTube`…). Under a very different title? Try `Artist - Title` by hand. With **FLAC only**, YouTube/SoundCloud are skipped: switch to *FLAC + MP3*. With *Try other sources* off, only your source is used |
+| `Deezer only gave MP3 (FLAC only)` | The Deezer account isn't Premium/HiFi, so Deezer sends MP3 and FLAC only refuses it. Connect Qobuz/Tidal, use a HiFi account, or pick *FLAC + MP3* |
+| Only MP3 / low quality | Format is *MP3 only* (Settings → Sources), the Deezer account isn't Premium/HiFi, or the song came from YouTube/SoundCloud (the log says `From YouTube: …`) |
+| A song came from YouTube instead of Deezer | It wasn't found or available on your source, so another source was tried. Turn off *Try other sources* to only use your source |
 | YouTube / SoundCloud / Bandcamp links fail | yt-dlp is out of date: `sudo ./scripts/update.sh` (or `/opt/ripstream/venv/bin/pip install -U yt-dlp`) |
 | Spotify playlist incomplete or fails | Add Spotify API keys ([SETUP.md](SETUP.md#4-optional-spotify-api-keys)); private playlists can't be read, make it public |
 | Qobuz playlist error | Not supported (Qobuz needs a login for playlists). Tracks, albums and artists work |
 | Amazon Music link fails | Share from the Amazon app (the shared text contains title and artist), or paste `Artist - Title` |
-| "already downloaded", nothing new | streamrip remembers downloads in `downloads.db`. Delete the line or the file to force it |
+| "already downloaded", nothing new | A file with the same `Artist - Title` is already in `MUSIC_DIR`: it's kept, never replaced. Delete it to download again (e.g. in another format) |
 | Music doesn't appear in Navidrome | Wait for the scan (every 5 min) or Navidrome → Settings → **Scan library**. Check `MUSIC_DIR` is inside Navidrome's music folder |
 | Playlist missing in Navidrome | Navidrome imports `.m3u8` files on scan; make sure **Auto-import playlists** isn't disabled (`ND_AUTOIMPORTPLAYLISTS`) |
 | Disk full | Home shows free space; `df -h` on the server |
@@ -39,7 +41,8 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | Rip Stream not in the share menu | The app must be installed and opened once. Some apps put it under **More** |
 | No notifications | Android settings → Apps → Rip Stream → Notifications → allow |
 | Jobs wait forever | **Wi‑Fi only** is on and you're on mobile data, or battery saver blocks background work: Apps → Rip Stream → Battery → Unrestricted |
-| "App not installed" when updating | The new APK is signed with another key. Use the same `release.jks` ([ANDROID.md](ANDROID.md#build)) or uninstall first |
+| "App not installed" when updating | The new APK is signed with another key (e.g. switching between the GitHub release and your own build). Use the same `release.jks` ([ANDROID.md](ANDROID.md#build)) or uninstall first |
+| Lidarr mode problems | See [LIDARR.md](LIDARR.md) (API key, URL base, playlists on Navidrome) |
 
 ## Sources
 
@@ -51,7 +54,8 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | Tidal login link expired | Tap **Connect Tidal** again (links last 5 minutes) |
 | Many "no match" on YouTube | Raise the chance of a match by lowering `MIN_MATCH_SCORE` (e.g. `0.45`), or use another source |
 | SoundCloud track skipped | It's a DRM-protected label upload or a Go+ preview; try YouTube |
-| YouTube/SoundCloud fail with an ffmpeg error in the log | Install `ffmpeg` (`setup.sh` does it; NixOS: add `pkgs.ffmpeg` to the service `path`) |
+| YouTube/SoundCloud fail with an ffmpeg error in the log | Install `ffmpeg`: it converts their audio to MP3 (`setup.sh` does it; NixOS: add `pkgs.ffmpeg` to the service `path`) |
+| *MP3 only* with Tidal fails | Tidal has no MP3: the FLAC is converted with `ffmpeg`, which must be installed |
 | Spotify / Apple Music as a source? | Not possible (DRM): their links work as input, tracks are matched on your source. See [SOURCES.md](SOURCES.md) |
 
 ## Server install

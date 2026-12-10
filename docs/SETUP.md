@@ -4,6 +4,10 @@ This guide goes from a blank Linux server to your first song downloaded from
 your phone. Pick **one** install path in step 2: native (A), Docker (B) or
 NixOS (C).
 
+> **Only have Lidarr?** You don't need any of this: install the APK from the
+> [Releases page](https://github.com/VikouOff/rip-stream/releases/latest) and
+> follow [LIDARR.md](LIDARR.md).
+
 - [1. Get the code](#1-get-the-code)
 - [2. Install the server](#2-install-the-server)
 - [3. Create your Navidrome account](#3-create-your-navidrome-account)
@@ -43,7 +47,7 @@ keep the value in `[brackets]`, type `-` to clear one):
 | 1 | Install type | `native` (systemd + venv) or `docker` |
 | 2 | Folders & network | install folder (prefix, default `/opt/ripstream`), data folder, listen address (`127.0.0.1` or `0.0.0.0`), port (`5050`; it refuses a port already in use) |
 | 3 | Navidrome | install it for you (Docker, port, data folder), use an existing one (its address), or skip; the music folder |
-| 4 | Downloads | default source (Deezer, Qobuz, Tidal, YouTube, SoundCloud), Deezer / Tidal / Qobuz quality, match strictness (0–1). Users can still pick another source in the app/CLI, see [SOURCES.md](SOURCES.md) |
+| 4 | Downloads | default source (Deezer, Qobuz, Tidal, YouTube, SoundCloud), Deezer / Tidal / Qobuz quality, **format** (FLAC + MP3, FLAC only, MP3 only), whether songs missing on the source are looked for on the **other sources**, match strictness (0–1). Users can change source, format and fallback in the app/CLI, see [SOURCES.md](SOURCES.md) |
 | 5 | Spotify API keys | optional, see step 4 below |
 | 6 | Terminal command | its name (`rip-stream`, `rip`, `music`, `install`…, or `none`) and folder |
 | 7 | Reaching it from your phone | none, Tailscale Serve, Cloudflare Tunnel (asks for the tunnel token + hostname) or nginx + Let's Encrypt (asks for the domain); then the address the app will use |
@@ -94,6 +98,8 @@ setting has a flag:
 | `--default-source deezer\|qobuz\|tidal\|youtube\|soundcloud` | Source used when the user doesn't pick one |
 | `--quality flac\|mp3-320\|mp3-128` | Deezer quality |
 | `--tidal-quality hires\|flac\|aac` / `--qobuz-quality hires\|hires-96\|flac\|mp3-320` | Tidal / Qobuz quality |
+| `--format flac+mp3\|flac\|mp3` | Default format ([SOURCES.md](SOURCES.md#format-flac-only-mp3-only-flac--mp3)) |
+| `--fallback yes\|no` | Look for missing songs on the other sources, then YouTube / SoundCloud |
 | `--accounts` | Only open the server accounts menu (Deezer / Qobuz / Tidal / Spotify logins) |
 | `--match-score 0.55` | Match strictness |
 | `--cli-name NAME` / `--cli-dir DIR` / `--no-cli` | Terminal command |
@@ -236,11 +242,16 @@ This builds a signed APK and copies it where the server serves it. On your
 phone, open `https://<your server address>/download/rip-stream.apk` and install
 it (allow "install unknown apps" for your browser when asked).
 
+No Android build tools? Take `rip-stream.apk` from the
+[Releases page](https://github.com/VikouOff/rip-stream/releases/latest)
+instead: it has no server address built in, you type it at first start.
+
 Everything about building, signing and the app itself: **[ANDROID.md](ANDROID.md)**.
 
 ## 8. First rip
 
-1. Open Rip Stream and fill in:
+1. Open Rip Stream, keep **Rip Stream server** selected at the top (the other
+   choice, **Lidarr**, is for [Lidarr mode](LIDARR.md)) and fill in:
    - **Server**: the address from step 6
    - **Navidrome user / Password**: from step 3
    - **Deezer ARL**: from step 5 (leave empty if the server has a Deezer account)
@@ -251,6 +262,9 @@ Everything about building, signing and the app itself: **[ANDROID.md](ANDROID.md
 3. Open Spotify (or YouTube, Apple Music…), pick a song → **Share** →
    **Rip Stream**. You'll see "Added to Rip Stream".
 4. A notification shows the progress, then "*Song* is ready".
+5. Optional, in **Settings → Sources**: the source to download from, the
+   **format** (FLAC + MP3, FLAC only, MP3 only) and **Try other sources** (songs
+   your source doesn't have come from your other services, then YouTube).
 
 You can also paste a link or type `Artist - Title` on the app's home screen, or
 use [`rip-stream`](CLI.md) on the server.
@@ -275,6 +289,10 @@ sudo ./scripts/update.sh            # native
 sudo ./scripts/update.sh --docker   # Docker
 ./scripts/build-apk.sh --publish    # if the app changed
 ```
+
+Or install the new `rip-stream.apk` from the
+[Releases page](https://github.com/VikouOff/rip-stream/releases/latest) over the
+old one: settings are kept. What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
 
 `update.sh` also upgrades **yt-dlp**, which needs frequent updates when
 YouTube/SoundCloud change their sites.

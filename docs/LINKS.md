@@ -168,8 +168,8 @@ On top of the dry run, real files were downloaded and checked (then deleted):
 | Source | Link shared | Result |
 |---|---|---|
 | Deezer | Bandcamp track (C418 - Key) | FLAC, tagged |
-| YouTube | Spotify track (Daft Punk - One More Time) | Opus, the original version (not a remix) |
-| SoundCloud | independent SoundCloud upload | M4A, tagged |
+| YouTube | Spotify track (Daft Punk - One More Time) | the original version (not a remix); since 1.3 saved as MP3 |
+| SoundCloud | independent SoundCloud upload | tagged; since 1.3 saved as MP3 |
 | SoundCloud | ODESZA label remix | skipped: DRM-protected upload, reported as missing |
 
 Qobuz and Tidal downloads need a paid account, see [SOURCES.md](SOURCES.md).
