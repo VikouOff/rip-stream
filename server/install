@@ -15,7 +15,8 @@ Options:
   --tidal-login       link a Tidal account (opens a tidal.com login link)
 
 Works with Spotify, Deezer, Apple Music, Tidal, Qobuz, YouTube / YouTube Music,
-SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music and short links.
+SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music, Audiomack, Genius,
+MusicBrainz, song.link and short links.
 Ctrl-C cancels the job. Config: ~/.config/streamrip-cli.json (docs/CLI.md).
 
 If the command is named `install`, music (a link from any app, an app's share
@@ -49,7 +50,8 @@ URL_RE = re.compile(
     r"music\.apple\.com|tidal\.com|qobuz\.com|youtube\.com|youtu\.be|"
     r"soundcloud\.com|on\.soundcloud\.com|bandcamp\.com|shazam\.com|last\.fm|"
     r"music\.amazon\.[a-z.]+|amazon\.[a-z.]+/music|amzn\.to|"
-    r"lnk\.to|[a-z0-9-]+\.lnk\.to|shz\.am|tidal\.link|link\.deezer\.com)",
+    r"lnk\.to|[a-z0-9-]+\.lnk\.to|shz\.am|tidal\.link|link\.deezer\.com|itunes\.apple\.com|"
+    r"musicbrainz\.org|song\.link|album\.link|artist\.link|odesli\.co|audiomack\.com|genius\.com)",
     re.IGNORECASE,
 )
 URL_ANYWHERE = re.compile(URL_RE.pattern.replace("^spotify:|^https?://", r"\bspotify:|https?://"), re.IGNORECASE)

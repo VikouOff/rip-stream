@@ -99,15 +99,18 @@ paste the link). Every cell below was tested with real links, see
 | Spotify (`open.spotify.com`, `intl-xx` links, `spotify:` URIs) | ✓ | ✓ | ✓ incl. Spotify's own editorial playlists | ✓ |
 | Deezer | ✓ | ✓ | ✓ | ✓ |
 | Apple Music (incl. a song inside an album link) | ✓ | ✓ | ✓ | ✓ |
-| Tidal (`tidal.com`, `listen.tidal.com`) | ✓ | ✓ | ✓ + Tidal mixes | ✓ |
+| Tidal (`tidal.com`, `listen.tidal.com`, videos) | ✓ | ✓ | ✓ + Tidal mixes | ✓ |
 | Qobuz | ✓ | ✓ | ✓ needs Qobuz connected ¹ | ✓ |
 | YouTube / YouTube Music (`youtu.be` too) | ✓ | ✓ | ✓ | ✓ (channel) |
 | SoundCloud | ✓ ² | ✓ (sets) | ✓ (sets) | ✓ |
 | Bandcamp | ✓ | ✓ | n/a ³ | ✓ |
 | Last.fm | ✓ | ✓ | n/a ³ | ✓ |
 | Shazam (song, old `/track/` links, share text) | ✓ | n/a ³ | n/a ³ | ✓ |
-| Amazon Music (uses the shared text) | ✓ | ✓ | ✗ ⁴ | ✓ |
-| Typed text: `Artist - Title` or `Title by Artist` | ✓ | | | |
+| Amazon Music (uses the shared text; bare album links via MusicBrainz) | ✓ | ✓ | ✗ ⁴ | ✓ |
+| MusicBrainz, Genius, Audiomack | ✓ | ✓ | n/a ³ | ✓ |
+| song.link / album.link (Odesli) | ✓ | ✓ | | ✓ |
+| Music videos (Tidal, Apple Music, YouTube) | ✓ the song | | | |
+| Typed text: `Artist - Title` or `Title by Artist` (any dash, quotes ok) | ✓ | | | |
 
 What you get for each:
 

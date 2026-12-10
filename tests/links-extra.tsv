@@ -1,0 +1,53 @@
+qobuz track (open)	https://open.qobuz.com/track/19512574
+qobuz track (play)	https://play.qobuz.com/track/19512574
+qobuz album (play)	https://play.qobuz.com/album/0724384960650
+qobuz artist (open)	https://open.qobuz.com/artist/36819
+tidal track no browse	https://tidal.com/track/77640618
+tidal album/track	https://tidal.com/browse/album/77640617/track/77640618
+tidal listen track	https://listen.tidal.com/track/77640618
+tidal listen artist	https://listen.tidal.com/artist/8992
+tidal video	https://tidal.com/browse/video/562574923
+tidal ?u share	https://tidal.com/browse/track/77640618?u
+deezer locale track	https://www.deezer.com/fr/track/3135556
+deezer locale album	https://www.deezer.com/en/album/302127
+deezer artist top	https://www.deezer.com/en/artist/27/top_track
+deezer podcast episode	https://www.deezer.com/episode/976052902
+spotify embed	https://open.spotify.com/embed/track/0DiWol3AO6WpXZgp0goxAV
+spotify uri artist	spotify:artist:4tZwfgrHOc3mvqYlEYSvVi
+spotify uri playlist	spotify:playlist:37i9dQZF1DXcBWIGoYBM5M
+spotify uri track	spotify:track:0DiWol3AO6WpXZgp0goxAV
+spotify album ?si	https://open.spotify.com/album/2noRn2Aes5aoNVsU6iWThc?si=x1y2z3
+spotify podcast episode	https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk
+apple album no locale	https://music.apple.com/album/discovery/697194953
+apple geo link	https://geo.music.apple.com/us/album/discovery/697194953?i=697195462
+apple itunes old	https://itunes.apple.com/us/album/discovery/id697194953
+apple fr locale	https://music.apple.com/fr/album/discovery/697194953
+apple music video	https://music.apple.com/us/music-video/one-more-time/981695406
+youtube shorts	https://www.youtube.com/shorts/FGBhQbmPwH8
+youtube mobile	https://m.youtube.com/watch?v=FGBhQbmPwH8
+youtube embed	https://www.youtube.com/embed/FGBhQbmPwH8
+youtube video in playlist	https://www.youtube.com/watch?v=FGBhQbmPwH8&list=PLSdoVPM5Wnnff2xUcL_8wogQQeWxZeXR9
+youtube with time	https://youtu.be/FGBhQbmPwH8?t=42
+ytmusic playlist	https://music.youtube.com/playlist?list=PLSdoVPM5Wnnff2xUcL_8wogQQeWxZeXR9
+ytmusic browse album	https://music.youtube.com/browse/MPREb_bqWA6mAZFWS
+soundcloud mobile	https://m.soundcloud.com/odesza/muzak-kier-hymn-odesza
+soundcloud tracks tab	https://soundcloud.com/odesza/tracks
+soundcloud popular	https://soundcloud.com/odesza/popular-tracks
+soundcloud albums tab	https://soundcloud.com/odesza/albums
+soundcloud ?si share	https://soundcloud.com/odesza/muzak-kier-hymn-odesza?si=abc&utm_source=clipboard
+amazon album bare	https://music.amazon.com/albums/B09CKCQ149
+amazon album trackAsin	https://music.amazon.com/albums/B09CKCQ149?trackAsin=B09CKBW8G5
+amazon uk album	https://music.amazon.co.uk/albums/B09CKCQ149
+amazon artist bare	https://music.amazon.com/artists/B000QJPRJM/daft-punk
+lastfm locale track	https://www.last.fm/fr/music/Daft+Punk/_/One+More+Time
+lastfm album	https://www.last.fm/music/Daft+Punk/Discovery
+musicbrainz recording	https://musicbrainz.org/recording/a78f0f7f-46fc-49c0-919c-a89f4ff9ecdb
+musicbrainz release-group	https://musicbrainz.org/release-group/48117b90-a16e-34ca-a514-19c702df1158
+musicbrainz artist	https://musicbrainz.org/artist/056e4f3e-d505-4dad-8ec1-d04f521cbb56
+genius song	https://genius.com/Daft-punk-one-more-time-lyrics
+audiomack artist	https://audiomack.com/daft-punk
+odesli song.link	https://song.link/s/0DiWol3AO6WpXZgp0goxAV
+odesli album.link	https://album.link/s/2noRn2Aes5aoNVsU6iWThc
+text dash unicode	Daft Punk – One More Time
+text with quotes	"One More Time" by Daft Punk
+text artist only	Daft Punk

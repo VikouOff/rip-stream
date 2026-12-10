@@ -777,7 +777,7 @@ def page_metadata(url: str):
     if "music.apple.com" in url:
         q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         m = re.search(r"/album/[^/]+/(\d+)", url)
-        if q.get("i") or "/song/" in url:
+        if q.get("i") or "/song/" in url or "/music-video/" in url:
             sid = q.get("i", [None])[0] or url.rstrip("/").split("/")[-1].split("?")[0]
             t = _itunes_lookup([sid])
             if t:
@@ -960,14 +960,21 @@ def _tidal_paged(path):
 
 
 async def handle_tidal(ws, session, url: str) -> bool:
-    m = re.search(r"tidal\.com/(?:browse/)?(track|album|playlist|artist|mix)/([\w-]+)", url)
+    m = (re.search(r"tidal\.com/(?:browse/)?(?:album/\d+/)(track|video)/(\d+)", url)
+         or re.search(r"tidal\.com/(?:browse/)?(track|video|album|playlist|artist|mix)/([\w-]+)", url))
     if not m:
         return False
     kind, tid = m.groups()
     loop = asyncio.get_event_loop()
     run = lambda f, *a: loop.run_in_executor(None, f, *a)
     try:
-        if kind == "track":
+        if kind == "video":   # music video: get the song itself
+            v = await run(_tidal, f"videos/{tid}")
+            artist = (v.get("artist") or {}).get("name") or ", ".join(_names(v.get("artists")))
+            await send_msg(ws, "info", f"Track: {v['title']} by {artist} (from the music video)")
+            await download_tracks_from_spotify(ws, session, [{"name": v["title"], "artists": [artist] if artist else [],
+                                                             "isrc": "", "duration": v.get("duration") or 0}])
+        elif kind == "track":
             t = await run(_tidal, f"tracks/{tid}")
             await send_msg(ws, "info", f"Track: {t['title']} by {t['artist']['name']}")
             await download_tracks_from_spotify(ws, session, [_tidal_track(t)])
@@ -1154,10 +1161,17 @@ def _is_artist_page(url: str) -> bool:
         return len(parts) == 1 or (len(parts) == 2 and parts[1] in ("tracks", "albums", "sets", "popular-tracks"))
     if host.endswith("bandcamp.com"):
         return not parts or parts[0] == "music"
+    if "audiomack.com" in host:
+        return len(parts) == 1 or (len(parts) == 2 and parts[1] in ("songs", "albums", "playlists"))
     return False
 
 
 def _artist_page_name(url: str):
+    u = urllib.parse.urlparse(url)
+    if "soundcloud.com" in u.netloc or "audiomack.com" in u.netloc:   # /artist/popular-tracks → /artist
+        url = f"https://{u.netloc}/{[p for p in u.path.split('/') if p][0]}"
+    if "audiomack.com" in u.netloc:
+        return re.sub(r"\s*-\s*Listen Free on Audiomack$", "", _og(url, FB_UA).get("og:title", ""), flags=re.I).strip()
     info = ytdlp_info_items(url, 1)
     name = ""
     if info:
@@ -1194,6 +1208,96 @@ SHARE_TEXT_RE = re.compile(
     r"(?:\s+on\s+[A-Z][\w ]+)?[.!:]*$", re.IGNORECASE)
 
 
+MB_UA = {"User-Agent": "RipStream/1.0 ( https://github.com/VikouOff/rip-stream )"}
+
+
+def _mb(path: str, **params):
+    params["fmt"] = "json"
+    for _ in range(5):   # MusicBrainz allows ~1 request/second
+        r = requests.get(f"https://musicbrainz.org/ws/2/{path}", params=params, headers=MB_UA, timeout=20)
+        if r.status_code != 503:
+            break
+        time.sleep(2)
+    r.raise_for_status()
+    return r.json()
+
+
+def _mb_credit(x) -> str:
+    return "".join(c.get("name", "") + c.get("joinphrase", "") for c in x.get("artist-credit") or [])
+
+
+async def handle_musicbrainz(ws, session, url: str) -> bool:
+    m = re.search(r"musicbrainz\.org/(recording|release|release-group|artist|track)/([0-9a-f-]{36})", url)
+    if not m:
+        return False
+    kind, mbid = m.groups()
+    loop = asyncio.get_event_loop()
+    run = lambda f, *a, **k: loop.run_in_executor(None, lambda: f(*a, **k))
+    try:
+        if kind == "artist":
+            a = await run(_mb, f"artist/{mbid}")
+            await send_msg(ws, "info", f"Artist: {a['name']}")
+            await rip_artist_by_name(ws, session, a["name"])
+        elif kind in ("release", "release-group"):
+            r = await run(_mb, f"{kind}/{mbid}", inc="artist-credits")
+            await send_msg(ws, "info", f"Album: {r['title']} by {_mb_credit(r)}")
+            await rip_album_by_name(ws, session, r["title"], _mb_credit(r), [])
+        else:
+            if kind == "track":   # a track inside a release → its recording
+                r = await run(_mb, "recording", query=f"tid:{mbid}", limit=1)
+                mbid = (r.get("recordings") or [{}])[0].get("id", "")
+            r = await run(_mb, f"recording/{mbid}", inc="artist-credits+isrcs")
+            await send_msg(ws, "info", f"Track: {r['title']} by {_mb_credit(r)}")
+            await download_tracks_from_spotify(ws, session, [{
+                "name": r["title"], "artists": [c["name"] for c in r.get("artist-credit") or []],
+                "isrc": (r.get("isrcs") or [""])[0], "duration": (r.get("length") or 0) // 1000}])
+        return True
+    except (requests.RequestException, KeyError, IndexError):
+        return False
+
+
+async def handle_amazon_asin(ws, session, url: str) -> bool:
+    """Bare Amazon Music link (no share text): Amazon's page says nothing without
+    a login, so look the album up on MusicBrainz by its Amazon ID (ASIN)."""
+    m = re.search(r"/albums/([A-Z0-9]{10})", url)
+    if not m:
+        return False
+    try:
+        r = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: _mb("release", query=f"asin:{m.group(1)}", limit=1))
+        rel = (r.get("releases") or [None])[0]
+    except requests.RequestException:
+        rel = None
+    if not rel:
+        return False
+    await send_msg(ws, "info", f"Album: {rel['title']} by {_mb_credit(rel)}")
+    await rip_album_by_name(ws, session, rel["title"], _mb_credit(rel), [])
+    return True
+
+
+ODESLI_HOSTS = ("song.link", "album.link", "artist.link", "odesli.co", "pods.link", "playlist.link")
+
+
+def resolve_odesli(url: str) -> str:
+    """song.link / album.link pages list the same music on every service: take one we read best."""
+    try:
+        html = requests.get(url, headers=PAGE_UA, timeout=20).text
+    except requests.RequestException:
+        return ""
+    for pat in (r"https://www\.deezer\.com/(?:track|album|artist|playlist)/\d+",
+                r"https://open\.spotify\.com/(?:track|album|artist|playlist)/\w+",
+                r"https://tidal\.com/(?:browse/)?(?:track|album|artist)/\d+",
+                r"https://music\.apple\.com/[^\"'\s<>\\]+"):
+        m = re.search(pat, html)
+        if m:
+            return m.group(0)
+    return ""
+
+
+PODCAST_RE = re.compile(r"open\.spotify\.com/(?:episode|show)/|deezer\.com/(?:[a-z]{2}/)?(?:episode|show)/|"
+                        r"podcasts\.apple\.com|music\.amazon\.[a-z.]+/podcasts/|music\.youtube\.com/podcast")
+
+
 async def handle_any_url_or_text(ws, session, url: str, text: str):
     """Lien d'une plateforme qu'on ne sait pas lire : on tente le texte partage
     autour ('Check out X by Y on Amazon Music https://...')."""
@@ -1228,6 +1332,8 @@ async def handle_any_url(ws, session, url: str):
     if "qobuz.com" in host and await handle_qobuz(ws, session, url):
         return
     if ("last.fm" in host or "lastfm." in host) and await handle_lastfm(ws, session, url):
+        return
+    if "musicbrainz.org" in host and await handle_musicbrainz(ws, session, url):
         return
     if "music.apple.com" in host and "/artist/" in url and await handle_apple_artist(ws, session, url):
         return
@@ -1266,9 +1372,15 @@ async def handle_any_url(ws, session, url: str):
                            + " (can't be downloaded from this page, matching it instead)")
             await download_tracks_from_spotify(ws, session, [t])
             return
+        if "amazon." in host and await handle_amazon_asin(ws, session, url):
+            return
         if "amazon." in host and "/playlists/" in url:
             await send_msg(ws, "error", "Amazon Music playlists can't be read without an Amazon login. "
                                         "Share the songs or an album instead, or rebuild the playlist on Spotify/Deezer.")
+            return
+        if "amazon." in host:
+            await send_msg(ws, "error", "Amazon doesn't show what this link is without an Amazon login. "
+                                        "Share it from the Amazon Music app (it adds the title), or type 'Artist - Title'.")
             return
         await send_msg(ws, "error", "Unsupported link: no music found at this address. "
                                     "Try sharing it with its title (e.g. 'Song by Artist').")
@@ -1310,9 +1422,16 @@ async def handle_text_track(ws, session, text: str):
     ou 'Artiste - Titre'. On cherche UN son, jamais une discographie."""
     text = re.sub(r"^I used Shazam to discover\s+", "", text.strip(), flags=re.IGNORECASE)
     text = URL_IN_TEXT.sub("", text).strip(" .")
+    text = re.sub(r"\s+[–—]\s+", " - ", text)
+    q = lambda x: x.strip(" \"'“”«»‘’")
     m = re.match(r"(.+?)\s+by\s+(.+)$", text, re.IGNORECASE)
-    track = ({"name": m.group(1), "artists": [m.group(2)], "isrc": ""} if m
-             else {"name": text, "artists": [], "isrc": ""})
+    if m:
+        track = {"name": q(m.group(1)), "artists": [q(m.group(2))], "isrc": ""}
+    elif " - " in text:
+        a, t = text.split(" - ", 1)
+        track = {"name": q(t), "artists": [q(a)], "isrc": ""}
+    else:
+        track = {"name": q(text), "artists": [], "isrc": ""}
     await send_msg(ws, "info", f"Track: {text}")
     await download_tracks_from_spotify(ws, session, [track])
 
@@ -1330,6 +1449,19 @@ async def handle_input(ws, session, user_input: str):
         loop = asyncio.get_event_loop()
         url = await loop.run_in_executor(None, resolve_short_link, url)
         url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", url)
+        url = re.sub(r"open\.spotify\.com/embed/", "open.spotify.com/", url)
+        url = re.sub(r"^https?://(?:itunes|geo\.music)\.apple\.com/(\w\w/)?(album|artist|song|playlist)/([^/]+/)?id(\d+)",
+                     r"https://music.apple.com/\1\2/\3\4", url)
+        if any(urllib.parse.urlparse(url).netloc.lower().endswith(h) for h in ODESLI_HOSTS):
+            real = await loop.run_in_executor(None, resolve_odesli, url)
+            if not real:
+                await send_msg(ws, "error", "Couldn't read that song.link page: share the song from the music app instead.")
+                return
+            await send_msg(ws, "info", f"song.link → {real}")
+            url = real
+        if PODCAST_RE.search(url):
+            await send_msg(ws, "error", "That's a podcast, not music: Rip Stream only downloads songs.")
+            return
     src = _job_source(session)
     if url and ((src == "qobuz" and "qobuz.com" in url) or (src == "tidal" and "tidal.com" in url)):
         # A link from the chosen source itself: streamrip downloads it directly.
