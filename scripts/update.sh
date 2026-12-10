@@ -5,13 +5,14 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${1:-}" = "--docker" ]; then
-  cd "$REPO" && docker compose up -d --build && exit 0
+  cd "$REPO" && docker compose up -d --build
+  [ -d /opt/ripstream/server ] && install -m 755 "$REPO/server/install" /opt/ripstream/server/ripstream-cli
+  exit 0
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 P=/opt/ripstream
 cp -r "$REPO/server/app.py" "$REPO/server/static" "$P/server/"
-install -m 755 "$REPO/server/install" "$P/server/ripstream-cli"
-sed -i "1s#.*#\#!$P/venv/bin/python#" "$P/server/ripstream-cli"
+install -m 755 "$REPO/server/install" "$P/server/ripstream-cli"   # wrapper keeps its name
 "$P/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"
 # yt-dlp breaks often when sites change: always take the newest one.
 "$P/venv/bin/pip" install -q -U yt-dlp

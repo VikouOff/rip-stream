@@ -48,7 +48,8 @@ What it does, in order (you can read [`scripts/setup.sh`](../scripts/setup.sh)):
 7. If no Navidrome is running, installs Docker and starts Navidrome on
    `127.0.0.1:4533`.
 8. Installs and starts the `ripstream` systemd service on `127.0.0.1:5050`.
-9. Installs the `rip-stream` command (see [CLI.md](CLI.md)).
+9. Asks for the name of the terminal command (`rip-stream`, `rip`, `install`…)
+   and installs it (see [CLI.md](CLI.md)).
 
 Useful options:
 
@@ -60,6 +61,8 @@ Useful options:
 | `--port 5050` | Change the port |
 | `--music-root DIR` | Navidrome music folder |
 | `--navidrome-data DIR` | Folder containing `navidrome.db` |
+| `--cli-name NAME` | Name of the terminal command: `rip-stream` (default), `rip`, `music`, `install`… |
+| `--cli-dir DIR` / `--no-cli` | Where to put it (default `/usr/local/bin`) / don't install it |
 
 Check it works:
 

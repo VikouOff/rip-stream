@@ -1,7 +1,7 @@
-#!/opt/streamrip-venv/bin/python
+#!/usr/bin/env python3
 """rip-stream: rip any music link (or "Artist - Title") to FLAC in Navidrome.
 
-Usage:
+Usage (the command name is chosen at setup, rip-stream by default):
   rip-stream https://open.spotify.com/playlist/...
   rip-stream https://music.apple.com/fr/album/...
   rip-stream "Daft Punk - One More Time"
@@ -10,8 +10,8 @@ Works with Spotify, Deezer, Apple Music, Tidal, Qobuz, YouTube / YouTube Music,
 SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music and short links.
 Ctrl-C cancels the job. Config: ~/.config/streamrip-cli.json (docs/CLI.md).
 
-If this file is installed under the name `install`, anything that is not a
-music link is passed to the real coreutils `install`.
+If the command is named `install`, anything that is not a music link is
+passed to the real coreutils `install` (so `install -m 755 a b` still works).
 """
 import json
 import os
@@ -49,7 +49,7 @@ C = {
 
 
 def die(msg, code=1):
-    print(f"\033[1;31merreur:\033[0m {msg}", file=sys.stderr)
+    print(f"\033[1;31merror:\033[0m {msg}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -82,7 +82,7 @@ def api_login(conf):
     try:
         arl = open(conf["arl_file"]).read().strip()
     except OSError as e:
-        die(f"ARL illisible ({conf['arl_file']}): {e}")
+        die(f"can't read the ARL file {conf['arl_file']}: {e}")
     body = json.dumps({
         "navidrome_url": conf.get("navidrome_url", ""),
         "username": conf["username"],
@@ -184,7 +184,9 @@ def fix_m3u():
 
 def main():
     args = sys.argv[1:]
-    as_install = os.path.basename(sys.argv[0]) == "install"
+    # setup.sh installs a small wrapper that passes the chosen command name.
+    name = os.environ.get("RIPSTREAM_CLI_NAME") or os.path.basename(sys.argv[0])
+    as_install = name == "install"
     if as_install and (not args or not URL_RE.match(args[0].strip())):
         # Named `install`: anything that is not a music link goes to coreutils.
         os.execv(REAL_INSTALL, ["install"] + args)
@@ -199,7 +201,9 @@ def main():
     try:
         conf = json.load(open(CONF_FILE))
     except (OSError, ValueError) as e:
-        die(f"config illisible ({CONF_FILE}): {e}")
+        die(f"can't read {CONF_FILE} ({e.__class__.__name__}).\n"
+            '  Create it (chmod 600) with: {"username": "...", "password": "...", '
+            '"arl_file": "/path/to/arl"}\n  See docs/CLI.md')
 
     token = cached_token()
     if not token:

@@ -37,7 +37,7 @@ polls the job and posts a notification with the result.
 git clone https://github.com/VikouOff/rip-stream.git && cd rip-stream
 
 # A) Native install (systemd + Navidrome in Docker)
-sudo ./scripts/setup.sh
+sudo ./scripts/setup.sh                    # add --cli-name rip to choose the command name
 
 # B) Or everything in Docker
 sudo ./scripts/setup.sh --docker
@@ -89,7 +89,7 @@ app/                     Android app (Kotlin, Jetpack Compose)        → docs/A
 server/
   app.py                 the server (FastAPI): link resolution, job queue, API
   static/                small web UI served at /
-  install                CLI, installed as `rip-stream`                 → docs/CLI.md
+  install                CLI; you pick its name at setup (rip-stream, rip, install…) → docs/CLI.md
   requirements.txt       Python dependencies (pinned)
   .env.example           server settings template                      → docs/SERVER.md
   config/streamrip.example.toml   streamrip base config (no secrets)
