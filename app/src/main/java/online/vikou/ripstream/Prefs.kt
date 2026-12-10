@@ -1,0 +1,125 @@
+package online.vikou.ripstream
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+data class Settings(
+    val serverUrl: String = BuildConfig.DEFAULT_SERVER,
+    val navidromeUrl: String = "",  // empty = server decides (its NAVIDROME_URL)
+    val username: String = "",
+    val mode: ThemeMode = ThemeMode.SYSTEM,
+    val theme: String = "mono",
+    val customBg: String = "light",
+    val customAccent: Long = 0xFF16A34A,
+    val autoRip: Boolean = true,
+    val notify: Boolean = true,
+    val wifiOnly: Boolean = false,
+    val publicPlaylists: Boolean = true,
+)
+
+/** Plain settings in SharedPreferences; password and ARL encrypted with a Keystore AES key. */
+class Prefs private constructor(context: Context) {
+    private val sp: SharedPreferences = context.getSharedPreferences("ripstream", Context.MODE_PRIVATE)
+    private val _settings = MutableStateFlow(read())
+    val settings: StateFlow<Settings> = _settings
+
+    private fun read() = Settings(
+        serverUrl = sp.getString("serverUrl", null) ?: Settings().serverUrl,
+        navidromeUrl = sp.getString("navidromeUrl", null) ?: Settings().navidromeUrl,
+        username = sp.getString("username", "") ?: "",
+        mode = runCatching { ThemeMode.valueOf(sp.getString("mode", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM),
+        theme = sp.getString("theme", "mono") ?: "mono",
+        customBg = sp.getString("customBg", "light") ?: "light",
+        customAccent = sp.getLong("customAccent", 0xFF16A34A),
+        autoRip = sp.getBoolean("autoRip", true),
+        notify = sp.getBoolean("notify", true),
+        wifiOnly = sp.getBoolean("wifiOnly", false),
+        publicPlaylists = sp.getBoolean("publicPlaylists", true),
+    )
+
+    fun update(block: (Settings) -> Settings) {
+        val s = block(_settings.value)
+        sp.edit()
+            .putString("serverUrl", s.serverUrl.trim().trimEnd('/'))
+            .putString("navidromeUrl", s.navidromeUrl.trim().trimEnd('/'))
+            .putString("username", s.username.trim())
+            .putString("mode", s.mode.name)
+            .putString("theme", s.theme)
+            .putString("customBg", s.customBg)
+            .putLong("customAccent", s.customAccent)
+            .putBoolean("autoRip", s.autoRip)
+            .putBoolean("notify", s.notify)
+            .putBoolean("wifiOnly", s.wifiOnly)
+            .putBoolean("publicPlaylists", s.publicPlaylists)
+            .apply()
+        _settings.value = read()
+    }
+
+    var password: String
+        get() = decrypt(sp.getString("pw", null))
+        set(v) = sp.edit().putString("pw", encrypt(v)).apply()
+
+    var arl: String
+        get() = decrypt(sp.getString("arl", null))
+        set(v) = sp.edit().putString("arl", encrypt(v)).apply()
+
+    var token: String
+        get() = sp.getString("token", "") ?: ""
+        set(v) = sp.edit().putString("token", v).apply()
+
+    val isConfigured: Boolean get() = settings.value.username.isNotBlank() && arl.isNotBlank()
+
+    fun signOut() {
+        sp.edit().remove("pw").remove("arl").remove("token").apply()
+        update { it.copy(username = "") }
+    }
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        val out = c.iv + c.doFinal(plain.toByteArray())
+        return Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(stored: String?): String {
+        if (stored.isNullOrEmpty()) return ""
+        return runCatching {
+            val raw = Base64.decode(stored, Base64.NO_WRAP)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, 12))
+            String(c.doFinal(raw, 12, raw.size - 12))
+        }.getOrDefault("")
+    }
+
+    companion object {
+        private const val ALIAS = "ripstream-secrets"
+        @Volatile private var instance: Prefs? = null
+        fun get(context: Context): Prefs =
+            instance ?: synchronized(this) { instance ?: Prefs(context.applicationContext).also { instance = it } }
+    }
+}

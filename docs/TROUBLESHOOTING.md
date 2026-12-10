@@ -1,0 +1,55 @@
+# Troubleshooting
+
+Start with the server log: `journalctl -u ripstream -e` (Docker:
+`docker compose logs -f ripstream`). The app shows each job's log in **Queue**
+→ tap the job.
+
+## Connecting the app
+
+| Message | Cause | Fix |
+|---|---|---|
+| `Can't reach <server>` | Wrong address, server down, or Tailscale off on the phone | Open `<server>/health` in the phone's browser: it must show `{"status":"ok"}`. With the `/rip` layout, open `<server>/api/storage` instead: `401` is good. |
+| `HTTP 404` | The address points to something else (often Navidrome itself) | Use the Rip Stream address: `https://rip.example.com`, or `https://music.example.com/rip` **with** `/rip` |
+| `HTTP 400` | A proxy sends duplicate `Host` headers | Don't set `proxy_set_header Host` twice (NixOS: not at all when `recommendedProxySettings` is on) |
+| `HTTP 429` | Too many login attempts (10/min) | Wait a minute |
+| `HTTP 502` | Proxy/tunnel is up but the server isn't | `systemctl status ripstream` |
+| Navidrome error (wrong user/password) | Navidrome refused the login | Log in to Navidrome's web UI with the same user. If Navidrome isn't on `NAVIDROME_URL`, fix that variable |
+| `ARL Deezer invalide ou expirée` | ARL wrong, truncated or expired | Copy it again ([SETUP.md](SETUP.md#5-get-your-deezer-arl)): 192 characters, no spaces |
+
+## Jobs
+
+| Symptom | Fix |
+|---|---|
+| Stays **queued** | Jobs run one at a time: another one is running (see Queue). If none is, restart the service |
+| `no match` / tracks listed as **missing** | Not on Deezer (or under a very different title). Try `Artist - Title` by hand, or a Deezer link |
+| Only MP3 / low quality | The Deezer account isn't Premium/HiFi, or `[deezer] quality` isn't `2` in the streamrip config |
+| YouTube / SoundCloud / Bandcamp links fail | yt-dlp is out of date: `sudo ./scripts/update.sh` (or `/opt/ripstream/venv/bin/pip install -U yt-dlp`) |
+| Spotify playlist incomplete or fails | Add Spotify API keys ([SETUP.md](SETUP.md#4-optional-spotify-api-keys)); private playlists can't be read, make it public |
+| Qobuz playlist error | Not supported (Qobuz needs a login for playlists). Tracks, albums and artists work |
+| Amazon Music link fails | Share from the Amazon app (the shared text contains title and artist), or paste `Artist - Title` |
+| "already downloaded", nothing new | streamrip remembers downloads in `downloads.db`. Delete the line or the file to force it |
+| Music doesn't appear in Navidrome | Wait for the scan (every 5 min) or Navidrome → Settings → **Scan library**. Check `MUSIC_DIR` is inside Navidrome's music folder |
+| Playlist missing in Navidrome | Navidrome imports `.m3u8` files on scan; make sure **Auto-import playlists** isn't disabled (`ND_AUTOIMPORTPLAYLISTS`) |
+| Disk full | Home shows free space; `df -h` on the server |
+
+## Phone
+
+| Symptom | Fix |
+|---|---|
+| Rip Stream not in the share menu | The app must be installed and opened once. Some apps put it under **More** |
+| No notifications | Android settings → Apps → Rip Stream → Notifications → allow |
+| Jobs wait forever | **Wi‑Fi only** is on and you're on mobile data, or battery saver blocks background work: Apps → Rip Stream → Battery → Unrestricted |
+| "App not installed" when updating | The new APK is signed with another key. Use the same `release.jks` ([ANDROID.md](ANDROID.md#build)) or uninstall first |
+
+## Server install
+
+| Symptom | Fix |
+|---|---|
+| `setup.sh`: python venv error on Debian/Ubuntu | `apt install python3-venv` |
+| Service starts then stops | `journalctl -u ripstream -e`. Often a wrong path in `/etc/ripstream/ripstream.env` |
+| `Permission denied` writing music | The service runs as root by default; if you changed `User=`, that user must own `MUSIC_DIR` |
+| Port 5050 already in use | Change `RIPSTREAM_PORT` in the env file and restart |
+| Docker: Navidrome can't read files | `PUID`/`PGID` in `.env` must own `./music` and `./data/navidrome` |
+
+Still stuck? Run the job from the server with `rip-stream <link>` to see the full
+log in your terminal.

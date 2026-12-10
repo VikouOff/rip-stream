@@ -1,0 +1,14 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.apk
+.kotlin/
+__pycache__/
+
+# docker compose runtime
+/.env
+/data/
+/music/

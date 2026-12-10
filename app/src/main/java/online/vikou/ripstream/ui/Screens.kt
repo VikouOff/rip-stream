@@ -1,0 +1,501 @@
+package online.vikou.ripstream.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import online.vikou.ripstream.BuildConfig
+import online.vikou.ripstream.Job
+import online.vikou.ripstream.ThemeMode
+
+@Composable
+fun Root(state: AppState) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Poll the server only while the app is on screen; the workers handle the background.
+    LaunchedEffect(state.connected) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) { state.refresh(); delay(if (state.jobs.any { it.isActive }) 2_500 else 10_000) }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(P.bg)) {
+        if (!state.connected) {
+            ConnectScreen(state)
+        } else {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                Box(Modifier.weight(1f)) {
+                    when (state.tab) {
+                        Tab.Home -> HomeScreen(state)
+                        Tab.Queue -> QueueScreen(state)
+                        Tab.Settings -> SettingsScreen(state)
+                    }
+                }
+                Divider()
+                Row(Modifier.fillMaxWidth().background(P.bg).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 6.dp)) {
+                    TabItem(Icon.Home, "Home", state.tab == Tab.Home) { state.tab = Tab.Home }
+                    TabItem(Icon.Queue, "Queue", state.tab == Tab.Queue) { state.tab = Tab.Queue }
+                    TabItem(Icon.Settings, "Settings", state.tab == Tab.Settings) { state.tab = Tab.Settings }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Screen(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding()
+            .padding(horizontal = 24.dp).padding(top = 20.dp, bottom = 28.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun Header(left: String, right: String?, rightDot: Color? = null) {
+    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+        T(left, Type.dots, modifier = Modifier.weight(1f))
+        if (right != null) {
+            if (rightDot != null) { Dot(rightDot); Spacer(Modifier.width(8.dp)) }
+            T(right, Type.small.copy(fontSize = 12.sp), P.muted)
+        }
+    }
+}
+
+// ----------------------------------------------------------------- Connect
+@Composable
+fun ConnectScreen(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    var server by remember { mutableStateOf(s.serverUrl) }
+    var navidrome by remember { mutableStateOf(s.navidromeUrl) }
+    var user by remember { mutableStateOf(s.username) }
+    var pw by remember { mutableStateOf("") }
+    var arl by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var advanced by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars)) {
+        Screen {
+            Header("RIP STREAM", null)
+            Spacer(Modifier.height(32.dp))
+            T("Connect", Type.display)
+            T("your server.", Type.display, P.muted)
+            Spacer(Modifier.height(26.dp))
+            Card(padding = 0.dp) {
+                Column {
+                    Field("Server", server, { server = it }, mono = true)
+                    Divider()
+                    Field("Navidrome user", user, { user = it })
+                    Divider()
+                    Field("Password", pw, { pw = it }, secret = true)
+                    Divider()
+                    Field("Deezer ARL", arl, { arl = it }, secret = true)
+                    if (advanced) {
+                        Divider()
+                        Field("Navidrome address as the server sees it (empty = server default)", navidrome, { navidrome = it }, mono = true)
+                    }
+                }
+            }
+            T(
+                "The ARL is the \"arl\" cookie on deezer.com. It is encrypted on this phone and only sent to your server.",
+                Type.small, P.muted, Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
+            )
+            T(
+                if (advanced) "Hide advanced" else "Advanced",
+                Type.label, P.fg,
+                Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable { advanced = !advanced }.padding(4.dp),
+            )
+            if (err != null) {
+                Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.padding(top = 6.dp)) { Dot() }
+                    Spacer(Modifier.width(10.dp))
+                    T(err!!, Type.small, P.fg)
+                }
+            }
+            Spacer(Modifier.weight(1f).heightIn(min = 24.dp))
+            PillButton(
+                if (busy) "Connecting…" else "Connect",
+                enabled = !busy && user.isNotBlank() && pw.isNotBlank() && arl.isNotBlank(),
+                onClick = {
+                    busy = true; err = null
+                    scope.launch { err = state.connect(user, pw, arl, server, navidrome); busy = false }
+                },
+            )
+        }
+    }
+}
+
+// ----------------------------------------------------------------- Home
+private fun platformOf(text: String): String? {
+    val t = text.lowercase()
+    return listOf(
+        "spotify" to "Spotify", "deezer" to "Deezer", "music.youtube" to "YouTube Music",
+        "youtu" to "YouTube", "music.apple" to "Apple Music", "tidal" to "Tidal",
+        "soundcloud" to "SoundCloud", "bandcamp" to "Bandcamp", "shazam" to "Shazam",
+        "qobuz" to "Qobuz", "amazon" to "Amazon Music",
+    ).firstOrNull { t.contains(it.first) }?.second ?: if (t.contains("http")) "Link" else null
+}
+
+@Composable
+fun HomeScreen(state: AppState) {
+    val clipboard = LocalClipboardManager.current
+    var input by remember(state.pendingInput) { mutableStateOf(state.pendingInput) }
+    var clip by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        val c = clipboard.getText()?.text?.trim()
+        clip = c?.takeIf { it.contains("http") && state.jobs.none { j -> j.input == it } }
+    }
+
+    Screen {
+        Header("RIP STREAM", if (state.error == null) "online" else "offline", if (state.error == null) P.fg else P.accent)
+        Spacer(Modifier.height(32.dp))
+        T("Paste a link.", Type.display)
+        T("Get the FLAC.", Type.display, P.muted)
+        Spacer(Modifier.height(26.dp))
+
+        Row(
+            Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp)).background(P.surface)
+                .border(1.dp, P.line, RoundedCornerShape(18.dp)).padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                if (input.isEmpty()) T("Any music link, or Artist - Title", Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), P.muted, maxLines = 1)
+                BasicTextField(
+                    input, { input = it }, singleLine = true,
+                    textStyle = Type.body.copy(color = P.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
+                    cursorBrush = SolidColor(P.accent),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Link to rip" },
+                )
+            }
+            IconButton(Icon.Paste, "Paste", { clipboard.getText()?.text?.let { input = it } }, background = P.bg)
+        }
+        if (input.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            PillButton("Rip it", { state.rip(input); input = "" })
+        }
+
+        val c = clip
+        if (c != null && input.isBlank()) {
+            Spacer(Modifier.height(14.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(P.fg).padding(20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    T("In your clipboard", Type.small.copy(fontSize = 12.sp), P.bg.copy(alpha = 0.6f), Modifier.weight(1f))
+                    T((platformOf(c) ?: "").uppercase(), Type.dots.copy(fontSize = 13.sp), P.bg.copy(alpha = 0.6f))
+                }
+                Spacer(Modifier.height(12.dp))
+                T(c, Type.body, P.bg, maxLines = 2)
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(P.bg)
+                        .clickable(role = Role.Button) { state.rip(c); clip = null },
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                ) { Dot(); Spacer(Modifier.width(10.dp)); T("Rip it", Type.body, P.fg) }
+            }
+        }
+
+        if (state.jobs.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 4.dp)) {
+                T("Recent", Type.label, P.muted, Modifier.weight(1f))
+                T("Queue", Type.label, P.muted, Modifier.clickable { state.tab = Tab.Queue })
+            }
+            state.jobs.take(6).forEachIndexed { i, j ->
+                JobRow(j)
+                if (i < minOf(5, state.jobs.size - 1)) Divider()
+            }
+        } else {
+            T(
+                "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It rips in the background and tells you when it's done.",
+                Type.small, P.muted, Modifier.padding(top = 30.dp),
+            )
+        }
+
+        state.freeBytes?.let { free ->
+            Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth()) {
+                T("Server storage", Type.small, P.muted, Modifier.weight(1f))
+                T("${free / 1_073_741_824} GB free", Type.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            }
+        }
+    }
+}
+
+@Composable
+private fun JobRow(j: Job) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            T(j.label, Type.body, maxLines = 1)
+            val sub = listOfNotNull(
+                platformOf(j.input),
+                j.kind.ifBlank { null }?.replaceFirstChar { it.uppercase() },
+                when { j.paused -> "Paused"; j.status == "queued" -> "Waiting"; j.status == "running" -> "Ripping"
+                    j.status == "failed" -> "Failed"; j.status == "cancelled" -> "Cancelled"
+                    j.missing.isNotEmpty() -> "${j.missing.size} not found"; else -> null },
+            ).joinToString(" · ")
+            T(sub, Type.small.copy(fontSize = 12.5.sp), P.muted, maxLines = 1)
+        }
+        Spacer(Modifier.width(12.dp))
+        when {
+            j.status == "failed" -> Dot(P.accent, 8.dp)
+            j.status == "cancelled" -> T("—", Type.dots.copy(fontSize = 16.sp), P.muted)
+            j.total > 0 -> T("${j.done}/${j.total}", Type.dots.copy(fontSize = 16.sp, letterSpacing = 0.sp))
+            j.status == "done" -> T("OK", Type.dots.copy(fontSize = 16.sp))
+            else -> Dot(P.muted, 8.dp)
+        }
+    }
+}
+
+// ----------------------------------------------------------------- Queue
+@Composable
+fun QueueScreen(state: AppState) {
+    val a = state.active
+    val scope = rememberCoroutineScope()
+    Screen {
+        Header("QUEUE", when { a == null -> "Idle"; a.paused -> "Paused"; else -> "Ripping" }, if (a != null) P.accent else P.muted)
+        if (a == null) {
+            Spacer(Modifier.height(32.dp))
+            T("Nothing ripping.", Type.display)
+            T("Share a link to start.", Type.display, P.muted)
+        } else {
+            Spacer(Modifier.height(24.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                val pct = if (a.total > 0) "${(a.progress * 100).toInt()}%" else "…"
+                T(pct, Type.bigDots, modifier = Modifier.weight(1f))
+                if (a.total > 0) T("${a.done} of ${a.total}", Type.small, P.muted)
+            }
+            Spacer(Modifier.height(22.dp))
+            T(a.label, Type.title, maxLines = 2)
+            T(if (a.status == "queued") "Waiting for the queue" else a.current.ifBlank { "Working" }.let { "Now: $it" }, Type.small, P.muted, Modifier.padding(top = 4.dp), maxLines = 1)
+            if (a.total > 0) {
+                Spacer(Modifier.height(18.dp))
+                DotGrid(total = a.total, done = a.done, failed = 0)
+            }
+            Spacer(Modifier.height(20.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (P.isDark) P.surface else Color(0xFF0A0A0A)).padding(horizontal = 18.dp, vertical = 14.dp)
+            ) {
+                (if (a.paused) a.log.takeLast(4) + online.vikou.ripstream.LogLine("info", "‖ paused") else a.log.takeLast(5)).forEachIndexed { i, l ->
+                    val last = i == minOf(4, a.log.size - 1)
+                    T(
+                        l.text, Type.small.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 19.sp),
+                        when { l.type == "error" -> Color(0xFFFF6B6B); last -> Color(0xFFF4F4F2); else -> Color(0xFF8F8F8C) },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        if (a != null) {
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (a.status == "running") {
+                    PillButton(
+                        if (a.paused) "Resume" else "Pause",
+                        { scope.launch { state.control(a, if (a.paused) "resume" else "pause") } },
+                        Modifier.weight(1f), filled = false, dot = false, height = 48.dp,
+                    )
+                }
+                PillButton("Cancel", { scope.launch { state.control(a, "cancel") } },
+                    Modifier.weight(1f), filled = false, dot = false, height = 48.dp)
+            }
+        }
+
+        val others = state.jobs.filter { it.id != a?.id }
+        if (others.isNotEmpty()) {
+            SectionLabel("History")
+            others.forEachIndexed { i, j ->
+                Box(Modifier.clickable { scope.launch { state.toggleDetails(j) } }) { JobRow(j) }
+                state.expanded?.takeIf { it.id == j.id }?.let { JobDetails(it) }
+                if (i < others.size - 1) Divider()
+            }
+        }
+        state.error?.let { T(it, Type.small, P.accent, Modifier.padding(top = 16.dp)) }
+    }
+}
+
+@Composable
+private fun JobDetails(j: Job) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+        if (j.summary.isNotBlank()) T(j.summary.replaceFirstChar { it.uppercase() }, Type.small, P.muted)
+        if (j.playlist.isNotBlank()) T("Playlist: ${j.playlist}", Type.small, P.muted)
+        if (j.error.isNotBlank()) T(j.error, Type.small, P.accent)
+        if (j.missing.isNotEmpty()) {
+            T("Not found on Deezer", Type.label, P.fg, Modifier.padding(top = 10.dp, bottom = 4.dp))
+            j.missing.forEach { m ->
+                Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(P.accent, 5.dp); Spacer(Modifier.width(10.dp)); T(m, Type.small, maxLines = 1)
+                }
+            }
+        }
+        T(j.input, Type.small.copy(fontSize = 11.sp, fontFamily = FontFamily.Monospace), P.muted, Modifier.padding(top = 10.dp), maxLines = 2)
+    }
+}
+
+// ----------------------------------------------------------------- Settings
+@Composable
+fun SettingsScreen(state: AppState) {
+    val s by state.prefs.settings.collectAsState()
+    val update = state.prefs::update
+    Screen {
+        Header("SETTINGS", (Presets.firstOrNull { it.id == s.theme }?.name ?: "Custom"), P.accent)
+        Spacer(Modifier.height(12.dp))
+        T("Make it yours.", Type.display.copy(fontSize = 34.sp))
+
+        SectionLabel("Appearance")
+        Segmented(
+            listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"),
+            s.mode,
+        ) { m -> update { it.copy(mode = m, theme = if (it.theme == "custom") "mono" else it.theme) } }
+
+        SectionLabel("Theme")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val dark = P.isDark
+            Presets.forEach { p ->
+                val pal = if (dark) p.dark else p.light
+                ThemeSwatch(p.name, s.theme == p.id, Brush.linearGradient(listOf(pal.bg, pal.bg)), pal.accent) {
+                    update { it.copy(theme = p.id) }
+                }
+            }
+            ThemeSwatch(
+                "Custom", s.theme == "custom",
+                Brush.sweepGradient(CustomAccents.map { Color(it) } + Color(CustomAccents[0])), P.fg,
+            ) { update { it.copy(theme = "custom") } }
+        }
+        if (s.theme == "custom") {
+            Spacer(Modifier.height(12.dp))
+            Card {
+                Column {
+                    T("Background", Type.small.copy(fontSize = 12.sp), P.muted)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CustomBackgrounds.forEach { (id, pal) ->
+                            Chip(id.replaceFirstChar { it.uppercase() }, s.customBg == id, pal.bg) { update { it.copy(customBg = id) } }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    T("Accent", Type.small.copy(fontSize = 12.sp), P.muted)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CustomAccents.forEach { c ->
+                            Chip("Accent", s.customAccent == c, Color(c), inner = true) { update { it.copy(customAccent = c) } }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionLabel("When a link is shared")
+        Card(padding = 0.dp) {
+            Column {
+                Toggle("Rip automatically", "No confirmation, straight to the queue", s.autoRip) { v -> update { it.copy(autoRip = v) } }
+                Divider()
+                Toggle("Notify when done", "Including when the playlist is ready", s.notify) { v -> update { it.copy(notify = v) } }
+                Divider()
+                Toggle("Wi-Fi only", "Hold shares until you're on Wi-Fi", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } }
+                Divider()
+                Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
+            }
+        }
+
+        SectionLabel("Server")
+        Card(padding = 0.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(if (state.error == null) P.fg else P.accent, 8.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        T("${s.username} · ${if (state.error == null) "connected" else "offline"}", Type.body)
+                        T(s.serverUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
+                    }
+                }
+                Divider()
+                Box(Modifier.fillMaxWidth().clickable(role = Role.Button) { state.signOut() }.padding(16.dp)) {
+                    T("Sign out", Type.body, P.accent)
+                }
+            }
+        }
+        T("Rip Stream ${BuildConfig.VERSION_NAME}", Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 20.dp))
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.ThemeSwatch(name: String, selected: Boolean, fill: Brush, accent: Color, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(role = Role.RadioButton, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f)
+                .then(if (selected) Modifier.border(2.dp, P.fg, RoundedCornerShape(18.dp)).padding(4.dp) else Modifier)
+                .clip(RoundedCornerShape(if (selected) 14.dp else 18.dp)).background(fill)
+                .border(1.dp, P.line, RoundedCornerShape(if (selected) 14.dp else 18.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Dot(accent, 14.dp) }
+        T(name, Type.small.copy(fontSize = 12.sp), if (selected) P.fg else P.muted, Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+private fun Chip(label: String, selected: Boolean, color: Color, inner: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.size(if (inner) 40.dp else 44.dp).clip(CircleShape)
+            .then(if (selected) Modifier.border(2.dp, P.fg, CircleShape) else Modifier.border(1.dp, P.line, CircleShape))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(if (inner) 22.dp else if (selected) 34.dp else 44.dp).clip(CircleShape).background(color))
+    }
+}

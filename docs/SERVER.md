@@ -1,0 +1,157 @@
+# Server reference
+
+The server is one Python file, [`server/app.py`](../server/app.py) (FastAPI +
+uvicorn). It resolves links, matches them on Deezer, runs
+[streamrip](https://github.com/nathom/streamrip) (`rip`) to download FLAC into
+Navidrome's music folder, and keeps a job queue for the app and the CLI.
+
+## Configuration
+
+Set in `/etc/ripstream/ripstream.env` (native), `.env` (Docker compose: only
+the Spotify keys; paths are fixed inside the container) or the unit's
+environment. Restart after changes.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | empty | Spotify Web API keys ([SETUP.md](SETUP.md#4-optional-spotify-api-keys)). Optional. |
+| `NAVIDROME_URL` | `http://localhost:4533` | How the server reaches Navidrome to check logins |
+| `MUSIC_DIR` | `/var/lib/navidrome/music/FLAC` | Where FLAC files go (inside Navidrome's music folder) |
+| `NAVIDROME_DB` | `/var/lib/navidrome/data/navidrome.db` | Used only to mark new playlists public. Missing file = skipped |
+| `STREAMRIP_CONFIG` | `/root/.config/streamrip/config.toml` | streamrip base config, see below |
+| `RIPSTREAM_VENV_BIN` | `/opt/streamrip-venv/bin` | Folder with the `rip` and `yt-dlp` executables |
+| `RIP_BIN` / `YTDLP_BIN` | `$RIPSTREAM_VENV_BIN/rip`, `…/yt-dlp` | Override each executable |
+| `JOBS_FILE` | `/var/lib/streamrip-web/jobs.json` | Job history (survives restarts) |
+| `SESSION_CONFIG_DIR` | `/tmp/streamrip-sessions` | Per-login streamrip configs (contain the ARL, mode 600, deleted on expiry/restart) |
+| `STATIC_DIR` | `server/static` next to `app.py` | Web UI files |
+| `APK_PATH` | `/opt/streamrip-web/dist/rip-stream.apk` | APK served at `/download/rip-stream.apk` |
+| `RIPSTREAM_HOST` / `RIPSTREAM_PORT` | `127.0.0.1` / `5050` | Used by the systemd unit's `ExecStart` |
+
+`setup.sh` writes all of them with the `/opt/ripstream`, `/etc/ripstream` and
+`/var/lib/ripstream` layout; the defaults in the code are only fallbacks.
+
+### streamrip config
+
+[`server/config/streamrip.example.toml`](../server/config/streamrip.example.toml)
+is copied to `STREAMRIP_CONFIG` with the folders filled in. It has **no ARL**:
+at login, the server copies it to `SESSION_CONFIG_DIR/<token>.toml` and inserts
+that user's ARL. Settings worth knowing:
+
+| Key | Default | |
+|---|---|---|
+| `[deezer] quality` | `2` | 0 = MP3 128, 1 = MP3 320, 2 = FLAC |
+| `[downloads] folder` | `MUSIC_DIR` | where files are written |
+| `[filepaths] folder_format` | `"."` | all tracks flat in `MUSIC_DIR`; Navidrome groups them by tags |
+| `[database] downloads_path` | `…/downloads.db` | streamrip skips anything already downloaded |
+
+## How a link becomes FLAC
+
+1. **Clean up**: extract the URL from shared text ("Listen to X on Spotify:
+   https://…"), expand short links (`spotify.link`, `deezer.page.link`,
+   `youtu.be`, `on.soundcloud.com`, `tidal.link`, `amzn.to`, `shz.am`, `lnk.to`…), drop Spotify's
+   `intl-xx/` prefix, turn `spotify:track:…` URIs into links.
+2. **Read the source**:
+
+   | Source | Method |
+   |---|---|
+   | Deezer | passed straight to streamrip |
+   | Spotify | Web API (with keys) or the public embed pages; albums matched by **UPC** on Deezer |
+   | Apple Music | iTunes lookup API |
+   | Tidal | Tidal's public web API (tracks carry the ISRC) |
+   | Qobuz | OpenGraph tags of `open.qobuz.com` (playlists need a login: not supported) |
+   | YouTube, YouTube Music, SoundCloud, Bandcamp | `yt-dlp --flat-playlist` (metadata only, nothing downloaded from them) |
+   | Last.fm | URL structure (`/music/Artist/Album/Track`) |
+   | Shazam, Amazon Music, plain text | "Title by Artist" / "Artist - Title" from the page or shared text |
+   | Anything else | schema.org `ld+json`, then `og:` tags of the page |
+
+3. **Match on Deezer**: by ISRC/UPC when known, otherwise a fuzzy search on
+   title + artist (score ≥ 0.55, accents and punctuation ignored). Albums are
+   matched as albums, artists by exact name (then the whole discography).
+4. **Download**: `rip` with the session config, then the `.m3u8` playlist is
+   written for playlists and Navidrome picks everything up on its next scan.
+   Playlists are made public in Navidrome's DB unless the job says otherwise.
+5. Tracks that aren't on Deezer are listed in the log under
+   `No match tracks:`; the app shows them as "missing".
+
+## HTTP API
+
+All `/api/*` routes except `login`/`verify` need `Authorization: Bearer <token>`.
+Sessions expire after 24 h without use and are lost on restart (the app logs in
+again automatically).
+
+| Method & path | Body | Returns |
+|---|---|---|
+| `POST /api/login` | `{"username","password","arl","navidrome_url"?}` | `{"token","user"}`. 401 with a message if Navidrome or the ARL is rejected |
+| `POST /api/verify` | `{"token"}` | `{"user"}` or 401 |
+| `POST /api/jobs` | `{"input": "<link or text>", "public": true}` | the job (queued) |
+| `GET /api/jobs?limit=50` | | your jobs, newest first, last 3 log lines each |
+| `GET /api/jobs/{id}` | | one job with its full log (last 150 lines) |
+| `POST /api/jobs/{id}/pause` · `/resume` · `/cancel` | `{}` | the job |
+| `GET /api/storage` | | `{"free","total"}` bytes of `MUSIC_DIR`'s disk |
+| `GET /download/rip-stream.apk` | | the APK (no auth) |
+| `GET /health` | | `{"status":"ok"}` (no auth) |
+| `GET /` and `WS /ws?token=` | | the interactive web terminal UI |
+
+A job:
+
+```json
+{
+  "id": "3f9a1c2b7d10", "input": "https://open.spotify.com/album/…",
+  "status": "running",            // queued | running | done | failed | cancelled
+  "paused": false,
+  "kind": "Album", "title": "Discovery by Daft Punk",
+  "total": 14, "done": 6, "current": "Digital Love",
+  "errors": 0, "summary": "", "playlist": "", "error": "",
+  "log": [{"t": "info", "m": "[6/14] Daft Punk - Digital Love"}],
+  "created": 1765360000.1, "started": 1765360001.0, "finished": null,
+  "public": true, "user": "alice"
+}
+```
+
+Jobs run **one at a time** in order. Pause sends `SIGSTOP` to the running
+`rip` process, resume `SIGCONT`, cancel `SIGTERM`.
+
+Example with curl:
+
+```sh
+TOKEN=$(curl -s localhost:5050/api/login -H 'content-type: application/json' \
+  -d '{"username":"alice","password":"…","arl":"…"}' | jq -r .token)
+curl -s localhost:5050/api/jobs -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"input":"Daft Punk - One More Time"}'
+```
+
+## Files
+
+| File | Role |
+|---|---|
+| `server/app.py` | Everything: config, link resolvers, Deezer matching, `rip` runner, job queue, HTTP/WebSocket API |
+| `server/static/index.html`, `app.js`, `style.css` | Web terminal UI at `/` (interactive search, pick results) |
+| `server/install` | CLI ([CLI.md](CLI.md)) |
+| `server/requirements.txt` | Pinned Python dependencies |
+| `server/.env.example` | Template for `/etc/ripstream/ripstream.env` |
+| `server/config/streamrip.example.toml` | streamrip base config (no secrets) |
+| `server/Dockerfile`, `server/docker-entrypoint.sh` | Container image; the entrypoint writes the streamrip config on first start |
+| `docker-compose.yml`, `.env.example` | Navidrome + server stack |
+| `deploy/systemd/ripstream.service` | Native service, reads `/etc/ripstream/ripstream.env` |
+| `deploy/nginx/ripstream.conf` | Reverse proxy: own subdomain (A) or `/rip` under Navidrome (B), login rate limit |
+| `deploy/nixos/ripstream.nix` | NixOS service |
+| `deploy/nixos/navidrome.nix` | NixOS: Navidrome container + nginx router on `127.0.0.1:4534` |
+| `scripts/setup.sh` | Installer ([SETUP.md](SETUP.md)) |
+| `scripts/build-apk.sh` | APK build/sign/publish ([ANDROID.md](ANDROID.md)) |
+| `scripts/update.sh` | Redeploy after `git pull`, upgrades yt-dlp |
+
+### On the server after a native install
+
+| Path | |
+|---|---|
+| `/opt/ripstream/server/` | `app.py`, `static/`, `ripstream-cli` |
+| `/opt/ripstream/venv/` | Python virtualenv (`rip`, `yt-dlp`, `uvicorn`) |
+| `/opt/ripstream/dist/rip-stream.apk` | APK served to phones |
+| `/etc/ripstream/ripstream.env` | settings and Spotify keys (600) |
+| `/etc/ripstream/streamrip.toml` | streamrip base config |
+| `/var/lib/ripstream/` | `jobs.json`, streamrip's `downloads.db` |
+| `/run/ripstream/sessions/` | per-login configs with ARLs (tmpfs, wiped on reboot) |
+| `/var/lib/navidrome/music/FLAC/` | your music |
+| `/etc/systemd/system/ripstream.service` | the service |
+| `/usr/local/bin/rip-stream` | CLI |
+
+Logs: `journalctl -u ripstream -f`.

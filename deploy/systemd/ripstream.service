@@ -1,0 +1,20 @@
+# Installed by scripts/setup.sh to /etc/systemd/system/ripstream.service
+[Unit]
+Description=Rip Stream server (streamrip-web)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Root is needed to write into Navidrome's music folder and DB as installed by
+# setup.sh. Use a dedicated user instead if you own those folders yourself.
+User=root
+WorkingDirectory=/opt/ripstream/server
+EnvironmentFile=/etc/ripstream/ripstream.env
+RuntimeDirectory=ripstream
+ExecStart=/opt/ripstream/venv/bin/uvicorn app:app --host ${RIPSTREAM_HOST} --port ${RIPSTREAM_PORT} --proxy-headers
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

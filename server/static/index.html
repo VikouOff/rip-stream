@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>streamrip-web // terminal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css?v=2">
+</head>
+<body>
+  <!-- ====== Écran de connexion ====== -->
+  <div class="login-screen" id="login-screen">
+    <div class="login-box">
+      <pre class="login-logo">  _____ __                  ___    __
+ / ___// /_  ____ _____    /   |  / /____  _________  ___
+ \__ \/ __ \/ __ `/ ___/  / /| | / / ___/ / / / ___/ / _ \
+___/ / / / / /_/ (__  )  / ___ |/ / /__/ /_/ (__  ) /  __/
+/____/_/ /_/\__,_/____/  /_/  |_/_/\___/\__,_/____/  \___/</pre>
+      <div class="login-title">// CONNEXION</div>
+
+      <form id="login-form" autocomplete="on">
+        <label class="field">
+          <span class="field-label">URL NAVIDROME</span>
+          <input type="text" id="l-url" placeholder="https://music.exemple.fr"
+                 autocomplete="url" spellcheck="false" required>
+        </label>
+
+        <label class="field">
+          <span class="field-label">UTILISATEUR</span>
+          <input type="text" id="l-user" autocomplete="username"
+                 spellcheck="false" required>
+        </label>
+
+        <label class="field">
+          <span class="field-label">MOT DE PASSE</span>
+          <input type="password" id="l-pass" autocomplete="current-password" required>
+        </label>
+
+        <label class="field">
+          <span class="field-label">ARL DEEZER</span>
+          <input type="password" id="l-arl" autocomplete="off" spellcheck="false"
+                 placeholder="cookie arl (deezer.com → F12 → Application → Cookies)"
+                 required>
+          <span class="hint">
+            Ton cookie ARL personnel — chacun utilise le sien, il n'est
+            jamais partagé. Il reste en mémoire le temps de ta session
+            uniquement.
+          </span>
+        </label>
+
+        <button type="submit" id="login-btn">SE CONNECTER</button>
+        <div class="login-error" id="login-error"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ====== Terminal ====== -->
+  <div class="terminal" id="terminal" style="display:none">
+    <div class="screen" id="screen">
+      <div id="output"></div>
+
+      <div class="input-line" id="input-line">
+        <span class="prompt" id="prompt-label">user@streamrip:~$</span>
+        <input
+          type="text"
+          id="input"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          disabled
+        >
+        <span class="cursor" id="cursor"></span>
+      </div>
+
+      <div id="options-area"></div>
+    </div>
+
+    <div class="downloads-bar" id="downloads-bar"></div>
+
+    <div class="statusbar">
+      <span class="seg"><span class="dot idle" id="status-dot"></span><span class="val" id="status-text">BOOT</span></span>
+      <span class="seg"><span class="label">streamrip</span><span class="val">v2.1.0</span></span>
+      <span class="seg"><span class="label">mode</span><span class="val" id="mode-text">idle</span></span>
+      <span class="spacer"></span>
+      <span class="seg"><span class="label">user</span><span class="val" id="sess-text">—</span></span>
+      <span class="seg clock" id="clock">--:--:--</span>
+    </div>
+  </div>
+  <script src="/static/app.js?v=2"></script>
+</body>
+</html>

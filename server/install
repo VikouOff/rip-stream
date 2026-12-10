@@ -1,0 +1,219 @@
+#!/opt/streamrip-venv/bin/python
+"""rip-stream: rip any music link (or "Artist - Title") to FLAC in Navidrome.
+
+Usage:
+  rip-stream https://open.spotify.com/playlist/...
+  rip-stream https://music.apple.com/fr/album/...
+  rip-stream "Daft Punk - One More Time"
+
+Works with Spotify, Deezer, Apple Music, Tidal, Qobuz, YouTube / YouTube Music,
+SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music and short links.
+Ctrl-C cancels the job. Config: ~/.config/streamrip-cli.json (docs/CLI.md).
+
+If this file is installed under the name `install`, anything that is not a
+music link is passed to the real coreutils `install`.
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HOME = os.path.expanduser("~")
+# The real coreutils `install`, used for anything that is not a music link.
+REAL_INSTALL = os.environ.get("REAL_INSTALL") or next(
+    (p for p in ("/run/current-system/sw/bin/install", "/usr/bin/install", "/bin/install")
+     if os.path.exists(p)), "/usr/bin/install")
+CONF_FILE = os.environ.get("RIPSTREAM_CLI_CONFIG", f"{HOME}/.config/streamrip-cli.json")
+BASE = os.environ.get("RIPSTREAM_URL", "http://127.0.0.1:5050")
+MUSIC_DIR = os.environ.get("MUSIC_DIR", "/var/lib/navidrome/music/FLAC")
+TOKEN_CACHE = os.environ.get("RIPSTREAM_TOKEN_CACHE", f"{HOME}/.cache/streamrip-cli-token")
+
+# Links handled when the tool is named `install` (everything else -> coreutils).
+URL_RE = re.compile(
+    r"^spotify:|^https?://([a-z0-9-]+\.)*("
+    r"spotify\.com|spotify\.link|deezer\.com|deezer\.page\.link|dzr\.page\.link|"
+    r"music\.apple\.com|tidal\.com|qobuz\.com|youtube\.com|youtu\.be|"
+    r"soundcloud\.com|on\.soundcloud\.com|bandcamp\.com|shazam\.com|last\.fm|"
+    r"music\.amazon\.[a-z.]+|amazon\.[a-z.]+/music)",
+    re.IGNORECASE,
+)
+
+C = {
+    "info": "\033[36m", "success": "\033[1;32m", "error": "\033[1;31m",
+    "progress": "\033[2m", "prompt": "\033[33m", "logo": "\033[2m",
+    "end": "\033[0m",
+}
+
+
+def die(msg, code=1):
+    print(f"\033[1;31merreur:\033[0m {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def cached_token():
+    """Reutilise la session precedente tant que le serveur la connait
+    (evite d'empiler une session + une config ARL par appel)."""
+    try:
+        token = open(TOKEN_CACHE).read().strip()
+    except OSError:
+        return None
+    req = urllib.request.Request(
+        BASE + "/api/verify", data=json.dumps({"token": token}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            return token
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def save_token(token):
+    os.makedirs(os.path.dirname(TOKEN_CACHE), exist_ok=True)
+    fd = os.open(TOKEN_CACHE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+
+
+def api_login(conf):
+    try:
+        arl = open(conf["arl_file"]).read().strip()
+    except OSError as e:
+        die(f"ARL illisible ({conf['arl_file']}): {e}")
+    body = json.dumps({
+        "navidrome_url": conf.get("navidrome_url", ""),
+        "username": conf["username"],
+        "password": conf["password"],
+        "arl": arl,
+    }).encode()
+    req = urllib.request.Request(
+        BASE + "/api/login", data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())["token"]
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail", "")
+        except Exception:
+            detail = ""
+        if "ARL" in detail:
+            detail += f" — mets l'ARL à jour dans {conf['arl_file']}"
+        die(f"login refusé ({e.code}): {detail}")
+    except urllib.error.URLError as e:
+        die(f"streamrip-web injoignable sur {BASE}: {e.reason} "
+            f"(systemctl status streamrip-web)")
+
+
+def api(token, method, path, body=None):
+    req = urllib.request.Request(
+        BASE + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def _new_entries(prev, log):
+    """Log is capped server-side, so find where the old tail overlaps the new list."""
+    for k in range(min(len(prev), len(log)), -1, -1):
+        if prev[len(prev) - k:] == log[:k]:
+            return log[k:]
+    return log
+
+
+def drive(token, text):
+    """Queue a background job (same as the Android app) and stream its log."""
+    job = api(token, "POST", "/api/jobs", {"input": text, "public": True})
+    seen = []
+    try:
+        while True:
+            job = api(token, "GET", f"/api/jobs/{job['id']}")
+            log = job.get("log", [])
+            for e in _new_entries(seen, log):
+                print(f"{C.get(e['t'], '')}{e['m']}{C['end']}")
+            seen = log
+            if job["status"] in ("done", "failed", "cancelled"):
+                return job["status"] == "done"
+            time.sleep(1.5)
+    except KeyboardInterrupt:
+        try:
+            api(token, "POST", f"/api/jobs/{job['id']}/cancel", {})
+        except Exception:
+            pass
+        raise
+
+
+def fix_m3u():
+    """Corrige les m3u récents dont une entrée pointe vers un fichier absent :
+    streamrip supprime les caractères interdits (* < > " | ? :) des noms.
+    Puis touche le dossier pour relancer le scan Navidrome."""
+    import glob
+    now = time.time()
+    fixed = 0
+    for p in glob.glob(os.path.join(MUSIC_DIR, "*.m3u8")):
+        if os.path.getmtime(p) < now - 6 * 3600:
+            continue
+        with open(p, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        changed = False
+        for i, line in enumerate(lines):
+            if not line or line.startswith("#"):
+                continue
+            base = os.path.basename(line)
+            if os.path.exists(os.path.join(MUSIC_DIR, base)):
+                continue
+            cand = re.sub(r'[*<>:"|?]', "", base)
+            if cand != base and os.path.exists(os.path.join(MUSIC_DIR, cand)):
+                lines[i] = cand
+                changed = True
+        if changed:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            fixed += 1
+    if fixed:
+        os.utime(MUSIC_DIR, None)
+        print(f"{C['info']}→ {fixed} m3u corrigé(s) (noms sanitisisés), "
+              f"rescan Navidrome déclenché{C['end']}")
+
+
+def main():
+    args = sys.argv[1:]
+    as_install = os.path.basename(sys.argv[0]) == "install"
+    if as_install and (not args or not URL_RE.match(args[0].strip())):
+        # Named `install`: anything that is not a music link goes to coreutils.
+        os.execv(REAL_INSTALL, ["install"] + args)
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__)
+        sys.exit(0 if args else 2)
+    if not as_install:
+        # `rip-stream`: any link, or free text like "Artist - Title".
+        args = [" ".join(args)]
+
+    url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", args[0].strip())
+    try:
+        conf = json.load(open(CONF_FILE))
+    except (OSError, ValueError) as e:
+        die(f"config illisible ({CONF_FILE}): {e}")
+
+    token = cached_token()
+    if not token:
+        token = api_login(conf)
+        save_token(token)
+    try:
+        ok = drive(token, url)
+    except KeyboardInterrupt:
+        die("interrupted, job cancelled (files already ripped are kept)", 130)
+    except urllib.error.HTTPError as e:
+        die(f"server: HTTP {e.code} {e.read().decode(errors='replace')[:200]}")
+    fix_m3u()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

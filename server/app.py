@@ -1,0 +1,2225 @@
+"""
+streamrip-web — Web UI terminal-style pour streamrip.
+Permet de telecharger musique via Spotify/Deezer/search en FLAC
+haute qualite, avec auto-rescan Navidrome.
+"""
+import asyncio
+import contextvars
+import signal
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import time
+import urllib.parse
+import urllib.request
+from difflib import SequenceMatcher
+from pathlib import Path
+
+import requests
+from fastapi import (
+    FastAPI,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+    HTTPException,
+)
+from fastapi.responses import HTMLResponse, FileResponse
+from pydantic import BaseModel
+
+# ============================================================
+# Configuration
+# ============================================================
+# ---- Configuration (override with environment variables, see .env.example) ----
+_VENV_BIN = os.environ.get("RIPSTREAM_VENV_BIN", "/opt/streamrip-venv/bin")
+RIP_BIN = os.environ.get("RIP_BIN", f"{_VENV_BIN}/rip")
+YTDLP_BIN = os.environ.get("YTDLP_BIN", f"{_VENV_BIN}/yt-dlp")
+MUSIC_DIR = os.environ.get("MUSIC_DIR", "/var/lib/navidrome/music/FLAC")
+NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://localhost:4533")
+NAVIDROME_DB = os.environ.get("NAVIDROME_DB", "/var/lib/navidrome/data/navidrome.db")
+APK_PATH = os.environ.get("APK_PATH", "/opt/streamrip-web/dist/rip-stream.apk")
+MIN_MATCH_SCORE = 0.55
+MAX_SEARCH_RESULTS = 5
+SPOTIFY_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/126.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+app = FastAPI(title="streamrip-web")
+
+CONNECTED_CLIENTS = set()
+ACTIVE_TASKS = {}
+
+# ============================================================
+# Sessions (login via Navidrome + ARL Deezer par utilisateur)
+# ============================================================
+BASE_CONFIG_PATH = os.environ.get("STREAMRIP_CONFIG", "/root/.config/streamrip/config.toml")
+SESSION_CONFIG_DIR = os.environ.get("SESSION_CONFIG_DIR", "/tmp/streamrip-sessions")
+SESSION_TTL = 24 * 3600  # secondes
+
+# token -> {user, navidrome_url, arl, config_path, ts}
+SESSIONS = {}
+STATIC_DIR = Path(os.environ.get("STATIC_DIR", Path(__file__).parent / "static")).resolve()
+
+
+def purge_expired_sessions():
+    now = time.time()
+    for token in list(SESSIONS):
+        if now - SESSIONS[token]["ts"] > SESSION_TTL:
+            sess = SESSIONS.pop(token)
+            try:
+                os.unlink(sess["config_path"])
+            except OSError:
+                pass
+
+
+def validate_navidrome(base_url: str, username: str, password: str):
+    """Valide user/mdp contre l'API Subsonic d'une instance Navidrome.
+    Retourne (ok, message d'erreur)."""
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return False, "URL Navidrome manquante"
+    if not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    salt = secrets.token_hex(8)
+    token = hashlib.md5((password + salt).encode()).hexdigest()
+    try:
+        r = requests.get(
+            f"{base}/rest/ping.view",
+            params={
+                "u": username,
+                "t": token,
+                "s": salt,
+                "v": "1.16.1",
+                "c": "streamrip-web",
+                "f": "json",
+            },
+            timeout=10,
+        )
+        resp = r.json().get("subsonic-response", {})
+        if resp.get("status") == "ok":
+            return True, ""
+        return False, resp.get("error", {}).get("message", "identifiants invalides")
+    except Exception as e:
+        return False, f"Navidrome injoignable ({base}): {e}"
+
+
+def validate_deezer_arl(arl: str):
+    """Vérifie que l'ARL est une session Deezer valide (USER_ID != 0)."""
+    arl = (arl or "").strip()
+    if len(arl) < 100 or not re.fullmatch(r"[a-f0-9]+", arl):
+        return False
+    try:
+        r = requests.post(
+            "https://www.deezer.com/ajax/gw-light.php",
+            params={
+                "method": "deezer.getUserData",
+                "input": 3,
+                "api_version": "1.0",
+                "api_token": "",
+            },
+            headers={
+                "Cookie": f"arl={arl}",
+                "User-Agent": SPOTIFY_HEADERS["User-Agent"],
+            },
+            json={},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return False
+        user_id = r.json().get("results", {}).get("USER", {}).get("USER_ID", 0)
+        return str(user_id) not in ("", "0", "None")
+    except Exception:
+        return False
+
+
+def write_session_config(token: str, arl: str) -> str:
+    """Genere une config streamrip dediee a la session, avec l'ARL de
+    l'utilisateur (la config de base ne contient plus aucune ARL)."""
+    template = Path(BASE_CONFIG_PATH).read_text(encoding="utf-8")
+    content = re.sub(r'(?m)^arl\s*=.*$', f'arl = "{arl}"', template)
+    os.makedirs(SESSION_CONFIG_DIR, mode=0o700, exist_ok=True)
+    path = os.path.join(SESSION_CONFIG_DIR, f"{token}.toml")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.chmod(path, 0o600)
+    return path
+
+SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
+SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
+_spotify_token = {"value": "", "expires": 0}
+
+
+def get_spotify_api_token():
+    import time
+    now = time.time()
+    if _spotify_token["value"] and now < _spotify_token["expires"]:
+        return _spotify_token["value"]
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        return None
+    try:
+        r = requests.post(
+            "https://accounts.spotify.com/api/token",
+            data={"grant_type": "client_credentials"},
+            auth=(SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET),
+            timeout=15,
+        )
+        if r.status_code == 200:
+            d = r.json()
+            _spotify_token["value"] = d["access_token"]
+            _spotify_token["expires"] = now + d.get("expires_in", 3600) - 60
+            return d["access_token"]
+    except Exception:
+        pass
+    return None
+
+
+def _fetch_spotify_name(etype, sp_id, token):
+    try:
+        r = requests.get(
+            f"https://api.spotify.com/v1/{etype}s/{sp_id}",
+            params={"fields": "name"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10,
+        )
+        if r.status_code == 200:
+            return r.json().get("name", "")
+    except Exception:
+        pass
+    return ""
+
+
+def _fetch_via_spotify_api(etype, sp_id, entity, access_token):
+    name = entity.get("name") or entity.get("title", "?")
+    if etype == "playlist":
+        endpoint = f"https://api.spotify.com/v1/playlists/{sp_id}/tracks"
+        fields = "items(track(name,artists(name),external_ids(isrc),duration_ms,is_local)),next"
+    else:
+        endpoint = f"https://api.spotify.com/v1/albums/{sp_id}/tracks"
+        fields = "items(name,artists(name),external_ids(isrc)),next"
+
+    all_tracks = []
+    offset = 0
+    while True:
+        try:
+            r = requests.get(
+                endpoint,
+                params={"limit": 100 if etype == "playlist" else 50, "offset": offset, "fields": fields},
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=20,
+            )
+            if r.status_code != 200:
+                break
+            data = r.json()
+            for item in data.get("items", []):
+                track = item.get("track", item) if etype == "playlist" else item
+                if track.get("name") and not track.get("is_local"):
+                    all_tracks.append({
+                        "name": track["name"],
+                        "artists": [a["name"] for a in track.get("artists", [])],
+                        "isrc": track.get("external_ids", {}).get("isrc", ""),
+                        "duration": track.get("duration_ms", 0) / 1000,
+                    })
+            if not data.get("next"):
+                break
+            offset += 100 if etype == "playlist" else 50
+        except Exception:
+            break
+
+    if not all_tracks:
+        return {"error": "Spotify API returned no tracks"}
+    return {"type": etype, "name": name, "tracks": all_tracks}
+
+
+def deezer_search_by_isrc(isrc):
+    try:
+        url = f"https://api.deezer.com/track/isrc:{isrc}"
+        req = urllib.request.Request(url, headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            if "error" not in data:
+                return data
+    except Exception:
+        pass
+    return None
+
+
+# ============================================================
+# Spotify embed scraper (no credentials needed)
+# ============================================================
+async def get_spotify_metadata(spotify_url: str):
+    sp_id = spotify_url.split("/")[-1].split("?")[0]
+
+    api_token = get_spotify_api_token()
+    if api_token:
+        loop = asyncio.get_event_loop()
+        if "/playlist/" in spotify_url:
+            name = await loop.run_in_executor(None, _fetch_spotify_name, "playlist", sp_id, api_token)
+            result = _fetch_via_spotify_api("playlist", sp_id, {"name": name or "Playlist"}, api_token)
+            if "error" not in result:
+                return result
+        elif "/album/" in spotify_url:
+            name = await loop.run_in_executor(None, _fetch_spotify_name, "album", sp_id, api_token)
+            result = _fetch_via_spotify_api("album", sp_id, {"name": name or "Album"}, api_token)
+            if "error" not in result:
+                return result
+        elif "/track/" in spotify_url:
+            def fetch_track():
+                return requests.get(
+                    f"https://api.spotify.com/v1/tracks/{sp_id}",
+                    params={"fields": "name,artists(name),external_ids(isrc)"},
+                    headers={"Authorization": f"Bearer {api_token}"},
+                    timeout=15,
+                )
+            r = await loop.run_in_executor(None, fetch_track)
+            if r.status_code == 200:
+                t = r.json()
+                return {
+                    "type": "track",
+                    "name": t.get("name", "?"),
+                    "artists": [a["name"] for a in t.get("artists", [])],
+                    "isrc": t.get("external_ids", {}).get("isrc", ""),
+                }
+
+    embed_url = spotify_url.replace(
+        "open.spotify.com/", "open.spotify.com/embed/", 1
+    ).split("?")[0]
+
+    loop = asyncio.get_event_loop()
+
+    def fetch():
+        return requests.get(embed_url, headers=SPOTIFY_HEADERS, timeout=20)
+
+    try:
+        response = await loop.run_in_executor(None, fetch)
+    except Exception as e:
+        return {"error": f"HTTP error: {e}"}
+
+    if response.status_code != 200:
+        return {"error": f"Spotify returned HTTP {response.status_code}"}
+
+    text = response.text
+    m = re.search(
+        r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.DOTALL
+    )
+    if not m:
+        return {"error": "Could not find __NEXT_DATA__ on Spotify page"}
+
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError as e:
+        return {"error": f"JSON decode error: {e}"}
+
+    access_token = None
+    try:
+        access_token = (
+            data.get("props", {}).get("pageProps", {})
+            .get("state", {}).get("settings", {})
+            .get("session", {}).get("accessToken")
+        )
+    except (KeyError, TypeError, AttributeError):
+        pass
+
+    entity = (
+        data.get("props", {})
+        .get("pageProps", {})
+        .get("state", {})
+        .get("data", {})
+        .get("entity")
+    )
+    if not entity:
+        return {"error": "No entity in Spotify metadata"}
+
+    etype = entity.get("type")
+    sp_id = entity.get("uri", "").split(":")[-1] if entity.get("uri") else ""
+    if not sp_id:
+        parts = spotify_url.split("/")
+        sp_id = parts[-1].split("?")[0] if parts else ""
+
+    if etype in ("playlist", "album") and access_token and sp_id:
+        enriched = _fetch_via_spotify_api(etype, sp_id, entity, access_token)
+        if "error" not in enriched:
+            return enriched
+
+    return _normalize_spotify_entity(entity)
+
+
+def _normalize_spotify_entity(entity):
+    etype = entity.get("type")
+    # Spotify embed met les donnees directement dans entity (pas dans entity.track)
+    if etype == "track":
+        return {
+            "type": "track",
+            "name": entity.get("name") or entity.get("title") or "?",
+            "artists": [a.get("name", "") for a in entity.get("artists", [])],
+            "uri": entity.get("uri"),
+        }
+    if etype == "album":
+        tracks = []
+        raw_tracks = entity.get("tracks") or []
+        for t in raw_tracks:
+            tracks.append(
+                {
+                    "name": t.get("name") or t.get("title") or "?",
+                    "artists": [a.get("name", "") for a in t.get("artists", [])],
+                }
+            )
+        return {
+            "type": "album",
+            "name": entity.get("name") or entity.get("title") or "?",
+            "artists": [a.get("name", "") for a in entity.get("artists", [])],
+            "tracks": tracks,
+        }
+    if etype == "playlist":
+        tracks = []
+        raw_tracks = entity.get("trackList") or entity.get("tracks") or []
+        for t in raw_tracks:
+            # playlist items may be {track: {...}} or directly {...}
+            sub = t.get("track", t) if isinstance(t, dict) else {}
+            if sub.get("name") or sub.get("title"):
+                tracks.append(
+                    {
+                        "name": sub.get("name") or sub.get("title"),
+                        "artists": [a.get("name", "") for a in sub.get("artists", [])],
+                    }
+                )
+        return {
+            "type": "playlist",
+            "name": entity.get("name") or entity.get("title") or "?",
+            "tracks": tracks,
+        }
+    if etype == "artist":
+        return {
+            "type": "artist",
+            "name": entity.get("name") or entity.get("title") or "?",
+        }
+    return {"error": f"Unsupported entity type: {etype}"}
+
+
+# ============================================================
+# Deezer search & matching
+# ============================================================
+def deezer_search_api(query: str, limit: int = 5):
+    try:
+        encoded = urllib.parse.quote(query)
+        url = f"https://api.deezer.com/search?q={encoded}&limit={limit}"
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "streamrip-web/1.0"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except Exception:
+        return []
+
+
+def deezer_search_artists(query: str, limit: int = 3):
+    try:
+        encoded = urllib.parse.quote(query)
+        url = f"https://api.deezer.com/search/artist?q={encoded}&limit={limit}"
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "streamrip-web/1.0"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except Exception:
+        return []
+
+
+def deezer_search_albums(query: str, limit: int = 3):
+    try:
+        encoded = urllib.parse.quote(query)
+        url = f"https://api.deezer.com/search/album?q={encoded}&limit={limit}"
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "streamrip-web/1.0"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except Exception:
+        return []
+
+
+def deezer_search_track(artist: str, title: str, limit: int = 5):
+    """Recherche un track precis sur Deezer."""
+    candidates = []
+    for q in (
+        f'artist:"{artist}" track:"{title}"',
+        f"{artist} {title}",
+    ):
+        candidates = deezer_search_api(q, limit=limit)
+        if candidates:
+            break
+    return candidates
+
+
+def deezer_get_album_tracks(album_id, limit=200):
+    try:
+        url = f"https://api.deezer.com/album/{album_id}/tracks?limit={limit}"
+        req = urllib.request.Request(url, headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except Exception:
+        return []
+
+
+_TITLE_MODIFIERS = re.compile(
+    r'\s*(?:\([^)]*\)|-?\s*(?:slowed|sped\s*up|remix|instrumental|live|acoustic|reverb|bass\s*boosted|radio\s*edit|extended|explicit).*)$',
+    re.IGNORECASE,
+)
+
+
+def _clean_title(title):
+    title = _TITLE_MODIFIERS.sub('', title)
+    title = re.sub(r'\s*feat\.?\s.*$', '', title, flags=re.IGNORECASE)
+    return title.strip()
+
+
+def score_match(candidate, wanted_artist: str, wanted_title: str) -> float:
+    da = candidate.get("artist", {}).get("name", "")
+    dt = candidate.get("title", "")
+    dt_clean = _clean_title(dt)
+    wanted_clean = _clean_title(wanted_title)
+    s_title = SequenceMatcher(None, dt_clean.lower(), wanted_clean.lower()).ratio()
+    if not wanted_artist:
+        s_full = SequenceMatcher(
+            None, f"{da} {dt_clean}".lower(), wanted_clean.lower()
+        ).ratio()
+        return 0.7 * s_title + 0.3 * s_full
+    s_full = SequenceMatcher(
+        None, f"{da} {dt_clean}".lower(), f"{wanted_artist} {wanted_clean}".lower()
+    ).ratio()
+    s_artist = SequenceMatcher(None, da.lower(), wanted_artist.lower()).ratio()
+    return 0.5 * s_full + 0.25 * s_artist + 0.25 * s_title
+
+
+def find_best_match(candidates, wanted_artist: str, wanted_title: str):
+    best = None
+    best_score = 0.0
+    for c in candidates:
+        score = score_match(c, wanted_artist, wanted_title)
+        if score > best_score:
+            best_score = score
+            best = c
+    return best, best_score
+
+
+CURRENT_JOB = contextvars.ContextVar("CURRENT_JOB", default=None)
+
+
+def _track_proc(proc):
+    job = CURRENT_JOB.get()
+    if job is None:
+        return
+    job.setdefault("_procs", set()).add(proc)
+    if job.get("paused"):
+        _signal_procs(job, signal.SIGSTOP)
+
+
+def _signal_procs(job, sig):
+    for proc in list(job.get("_procs", ())):
+        if proc.returncode is not None:
+            job["_procs"].discard(proc)
+            continue
+        try:
+            os.kill(proc.pid, sig)
+        except ProcessLookupError:
+            job["_procs"].discard(proc)
+
+
+# ============================================================
+# streamrip subprocess runner (real-time output)
+# ============================================================
+async def run_rip_url(url: str, send, label: str = "", config_path: str = None):
+    """Lance 'rip url' et streame l'output en temps reel."""
+    cmd = [RIP_BIN]
+    if config_path:
+        cmd += ["--config-path", config_path]
+    cmd += ["--no-db", "--no-progress", "url", url]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=MUSIC_DIR,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    _track_proc(proc)
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        text = line.decode("utf-8", errors="replace").rstrip()
+        if text.strip():
+            await send("progress", text)
+    await proc.wait()
+    return proc.returncode
+
+
+async def run_rip_file(urls, send, config_path: str = None):
+    """Lance 'rip file' pour bulk download."""
+    if not urls:
+        return 0
+    urls_file = Path(f"/tmp/streamrip_urls_{secrets.token_hex(6)}.txt")
+    urls_file.write_text("\n".join(urls) + "\n", encoding="utf-8")
+    cmd = [RIP_BIN]
+    if config_path:
+        cmd += ["--config-path", config_path]
+    cmd += ["--no-db", "--no-progress", "file", str(urls_file)]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=MUSIC_DIR,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    _track_proc(proc)
+    while True:
+        line = await proc.stdout.readline()
+        if not line:
+            break
+        text = line.decode("utf-8", errors="replace").rstrip()
+        if text.strip():
+            await send("progress", text)
+    await proc.wait()
+    urls_file.unlink(missing_ok=True)
+    return proc.returncode
+
+
+# ============================================================
+# Navidrome rescan trigger
+# ============================================================
+async def trigger_navidrome_rescan(ws):
+    """Le watcher Navidrome detecte automatiquement les nouveaux fichiers.
+    On touche juste le dossier pour etre sur que l'inotify reactisse."""
+    try:
+        subprocess.run(["touch", MUSIC_DIR], check=False)
+        await send_msg(ws, "info", "Navidrome rescan triggered (auto via watcher).")
+    except Exception as e:
+        await send_msg(ws, "info", f"Note: rescan auto uniquement ({e})")
+
+
+async def make_playlists_public(ws, expected_name=None, timeout=60):
+    """Attend que Navidrome ait importe la playlist (scan termine), puis
+    passe TOUTES les playlists en public. Sans l'attente, l'UPDATE s'execute
+    avant que Navidrome n'ait cree la ligne => la nouvelle playlist restait
+    privee. On sonde la DB jusqu'a ce que `expected_name` apparaisse."""
+    job = getattr(ws, "job", None)
+    if job is not None and job.get("public") is False:
+        await send_msg(ws, "info", "Playlist kept private (as asked).")
+        return
+    import sqlite3 as _sqlite3
+    _db = NAVIDROME_DB
+    loop = asyncio.get_event_loop()
+    if expected_name:
+        await send_msg(ws, "info", f"Waiting for Navidrome to import '{expected_name}'...")
+        deadline = loop.time() + timeout
+        appeared = False
+        while loop.time() < deadline:
+            try:
+                _c = _sqlite3.connect(_db, timeout=5)
+                row = _c.execute("SELECT 1 FROM playlist WHERE name=? LIMIT 1", (expected_name,)).fetchone()
+                _c.close()
+                if row:
+                    appeared = True
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(2)
+        if appeared:
+            await send_msg(ws, "info", f"Playlist '{expected_name}' detected in DB.")
+        else:
+            await send_msg(ws, "info", f"'{expected_name}' not seen after {timeout}s, marking existing playlists public anyway.")
+    try:
+        _c = _sqlite3.connect(_db, timeout=10)
+        if expected_name:
+            _c.execute("UPDATE playlist SET public = 1 WHERE name = ?", (expected_name,))
+        else:
+            _c.execute("UPDATE playlist SET public = 1")
+        n = _c.execute("SELECT changes()").fetchone()[0]
+        _c.commit()
+        _c.close()
+        await send_msg(ws, "success", f"{n} playlist(s) set to public.")
+    except Exception as e:
+        await send_msg(ws, "error", f"Failed to set playlists public: {e}")
+
+
+# ============================================================
+# WebSocket Q&A state machine
+# ============================================================
+async def send_msg(ws, msg_type: str, text: str):
+    await ws.send_json({"type": msg_type, "text": text})
+
+
+async def ask(ws, prompt: str, options=None):
+    msg = {"type": "prompt", "text": prompt}
+    if options:
+        msg["options"] = options
+    await ws.send_json(msg)
+    while True:
+        try:
+            response = await ws.receive_json()
+        except WebSocketDisconnect:
+            raise
+        if response.get("type") == "response":
+            return (response.get("value") or "").strip()
+
+
+URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+")
+SHORT_LINK_HOSTS = ("spotify.link", "deezer.page.link", "link.deezer.com", "dzr.page.link",
+                    "youtu.be", "on.soundcloud.com", "tidal.link", "music.apple.com/link",
+                    "a.co", "amzn.to", "shz.am", "lnk.to")
+
+
+def extract_url(text: str):
+    m = URL_IN_TEXT.search(text or "")
+    return m.group(0).rstrip(".,;)") if m else None
+
+
+def resolve_short_link(url: str) -> str:
+    """Les apps partagent souvent des liens courts (spotify.link, deezer.page.link...)."""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if not any(h.split("/")[0] == host or host.endswith("." + h.split("/")[0]) for h in SHORT_LINK_HOSTS):
+        return url
+    try:
+        r = requests.get(url, headers={"User-Agent": SPOTIFY_HEADERS["User-Agent"]},
+                         timeout=15, allow_redirects=True)
+        return r.url or url
+    except Exception:
+        return url
+
+
+PAGE_UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                         "(KHTML, like Gecko) Chrome/131 Mobile Safari/537.36",
+           "Accept-Language": "en"}
+YTDLP_FIRST = ("youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com",
+               "mixcloud.com", "audiomack.com", "vimeo.com", "tiktok.com")
+
+
+def _names(v):
+    if isinstance(v, dict):
+        v = [v]
+    return [x.get("name", "") for x in (v or []) if isinstance(x, dict) and x.get("name")]
+
+
+def _itunes_lookup(ids, entity=None):
+    out = []
+    for i in range(0, len(ids), 150):
+        params = {"id": ",".join(ids[i:i + 150]), "country": "FR"}
+        if entity:
+            params["entity"] = entity
+        try:
+            r = requests.get("https://itunes.apple.com/lookup", params=params, timeout=20)
+            out += r.json().get("results", [])
+        except Exception:
+            pass
+    return [x for x in out if x.get("wrapperType") == "track"]
+
+
+def _itunes_track(x):
+    return {"name": x.get("trackName", ""), "artists": [x.get("artistName", "")],
+            "isrc": "", "duration": (x.get("trackTimeMillis") or 0) // 1000}
+
+
+def page_metadata(url: str):
+    """Lit ce que la page d'une plateforme dit d'elle-meme (iTunes pour Apple
+    Music, schema.org ld+json, sinon og:title). Marche pour Apple Music, Tidal,
+    Amazon, Qobuz, Napster... -> {kind, name, artist, tracks}."""
+    if "music.apple.com" in url:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        m = re.search(r"/album/[^/]+/(\d+)", url)
+        if q.get("i") or "/song/" in url:
+            sid = q.get("i", [None])[0] or url.rstrip("/").split("/")[-1].split("?")[0]
+            t = _itunes_lookup([sid])
+            if t:
+                return {"kind": "track", "name": t[0]["trackName"], "artist": t[0]["artistName"],
+                        "tracks": [_itunes_track(t[0])]}
+        elif m:
+            t = _itunes_lookup([m.group(1)], entity="song")
+            if t:
+                return {"kind": "album", "name": t[0].get("collectionName", "Album"),
+                        "artist": t[0].get("artistName", ""), "tracks": [_itunes_track(x) for x in t]}
+    try:
+        r = requests.get(url, headers=PAGE_UA, timeout=20)
+        html = r.content.decode("utf-8", "replace")
+    except Exception:
+        return None
+    import html as _html
+    for block in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for node in (data if isinstance(data, list) else data.get("@graph", [data])):
+            if not isinstance(node, dict):
+                continue
+            typ = node.get("@type")
+            name = _html.unescape(node.get("name") or "")
+            if typ in ("MusicRecording", "MusicComposition") and name:
+                return {"kind": "track", "name": name, "artist": ", ".join(_names(node.get("byArtist"))),
+                        "tracks": [{"name": name, "artists": _names(node.get("byArtist")),
+                                    "isrc": node.get("isrcCode", "") or ""}]}
+            if typ in ("MusicAlbum", "MusicPlaylist") and name:
+                raw = node.get("track") or []
+                if isinstance(raw, dict):
+                    raw = [e.get("item", e) for e in raw.get("itemListElement", [])]
+                tracks = [{"name": _html.unescape(t.get("name", "")), "artists": _names(t.get("byArtist")),
+                           "isrc": t.get("isrcCode", "") or "", "url": t.get("url", "")}
+                          for t in raw if isinstance(t, dict) and t.get("name")]
+                apple_ids = [re.search(r"/song/[^/]*/(\d+)", t["url"]).group(1)
+                             for t in tracks if re.search(r"music\.apple\.com/.*/song/[^/]*/\d+", t["url"])]
+                if apple_ids and not any(t["artists"] for t in tracks):
+                    tracks = [_itunes_track(x) for x in _itunes_lookup(apple_ids)]
+                return {"kind": "album" if typ == "MusicAlbum" else "playlist", "name": name,
+                        "artist": ", ".join(_names(node.get("byArtist"))), "tracks": tracks}
+    og = dict(re.findall(r'<meta[^>]+property="og:(title|type)"[^>]+content="([^"]*)"', html))
+    title = _html.unescape(og.get("title", ""))
+    title = re.sub(r"\s+(on|sur)\s+(Apple\s*Music|TIDAL|Amazon Music|Qobuz|Napster|YouTube Music)$",
+                   "", title, flags=re.IGNORECASE).strip()
+    if title and og.get("type", "").startswith("music.song"):
+        m = re.match(r"(.+?)\s+(?:by|par|de)\s+(.+)$", title)
+        tr = ({"name": m.group(1), "artists": [m.group(2)], "isrc": ""} if m
+              else {"name": title, "artists": [], "isrc": ""})
+        return {"kind": "track", "name": tr["name"], "artist": ", ".join(tr["artists"]), "tracks": [tr]}
+    return None
+
+
+async def rip_album_by_name(ws, session, name, artist, fallback_tracks):
+    """Album d'une autre plateforme : on prend l'album Deezer entier
+    quand on le retrouve, sinon titre par titre."""
+    loop = asyncio.get_event_loop()
+    cands = await loop.run_in_executor(None, deezer_search_albums, f"{artist} {name}", 5)
+    want = _clean_title(name).lower()
+    for al in cands:
+        same_title = SequenceMatcher(None, _clean_title(al.get("title", "")).lower(), want).ratio() > 0.8
+        same_artist = _norm(artist.split(",")[0]) in _norm(al.get("artist", {}).get("name", ""))
+        if same_title and same_artist:
+            await send_msg(ws, "info", f"Album: {al['artist']['name']} - {al['title']}")
+            await handle_deezer_url(ws, session, f"https://www.deezer.com/album/{al['id']}")
+            return
+    if not fallback_tracks:
+        await send_msg(ws, "error", f"Album '{name}' by {artist} not found on Deezer.")
+        return
+    await download_tracks_from_spotify(ws, session, fallback_tracks)
+
+
+def ytdlp_info(url: str):
+    """Liste titres d'une playlist / d'un son via yt-dlp (YouTube, YT Music,
+    SoundCloud, Bandcamp, Mixcloud...) sans rien telecharger."""
+    try:
+        out = subprocess.run(
+            [YTDLP_BIN, "-J", "--flat-playlist", "--no-warnings", url],
+            capture_output=True, text=True, timeout=180,
+        )
+        if out.returncode != 0 or not out.stdout:
+            return None
+        return json.loads(out.stdout)
+    except Exception:
+        return None
+
+
+def _ytdlp_entry_to_track(e: dict):
+    title = (e.get("track") or e.get("title") or "").strip()
+    if not title and e.get("url"):
+        # SoundCloud sets only list URLs: the slug is the title.
+        slug = urllib.parse.urlparse(e["url"]).path.rstrip("/").split("/")[-1]
+        title = re.sub(r"-\d+$", "", slug).replace("-", " ").strip()
+        if not e.get("artist") and e.get("album_artist"):
+            e = {**e, "artist": e["album_artist"]}
+    artist = (e.get("artist") or "").strip()
+    if not artist and " - " not in title:
+        artist = (e.get("channel") or e.get("uploader") or "").strip()
+        artist = re.sub(r"\s*-\s*Topic$|VEVO$", "", artist).strip()
+    title = re.sub(r"\s*[\(\[](official|lyric|audio|music|video|clip|hd|4k)[^\)\]]*[\)\]]", "",
+                   title, flags=re.IGNORECASE).strip()
+    title = re.sub(r"\s+(official\s+)?(music\s+)?(video|audio|lyrics?|visualizer|clip officiel)$", "",
+                   title, flags=re.IGNORECASE).strip()
+    if artist and title.lower().startswith(artist.lower() + " "):
+        title = title[len(artist):].strip(" -–:")
+    title = title.strip("'\"‘’“” ")
+    return {"name": title, "artists": [artist] if artist else [], "isrc": "",
+            "duration": e.get("duration") or 0}
+
+
+def _norm(s: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "", s.lower().replace("&", "and"))
+
+
+def deezer_album_by_upc(upc: str):
+    """Code-barres (UPC/EAN) -> id d'album Deezer : correspondance exacte."""
+    upc = (upc or "").strip()
+    if not upc.isdigit():
+        return None
+    for cand in dict.fromkeys([upc, upc.lstrip("0"), upc.zfill(12), upc.zfill(13)]):
+        try:
+            r = requests.get(f"https://api.deezer.com/album/upc:{cand}", timeout=10).json()
+            if r.get("id"):
+                return r["id"]
+        except Exception:
+            pass
+    return None
+
+
+def spotify_album_info(sp_id: str):
+    token = get_spotify_api_token()
+    if not token:
+        return None
+    try:
+        r = requests.get(f"https://api.spotify.com/v1/albums/{sp_id}",
+                         headers={"Authorization": f"Bearer {token}"}, timeout=15)
+        if r.status_code != 200:
+            return None
+        d = r.json()
+        return {"name": d["name"], "artist": ", ".join(a["name"] for a in d.get("artists", [])),
+                "upc": d.get("external_ids", {}).get("upc", ""),
+                "tracks": [{"name": t["name"], "artists": [a["name"] for a in t.get("artists", [])], "isrc": ""}
+                           for t in d.get("tracks", {}).get("items", [])]}
+    except Exception:
+        return None
+
+
+# Tidal: token public du lecteur web (lecture seule, metadonnees uniquement).
+TIDAL_TOKEN = "CzET4vdadNUFQ5JU"
+
+
+def _tidal(path, **params):
+    r = requests.get(f"https://api.tidal.com/v1/{path}", headers={"x-tidal-token": TIDAL_TOKEN},
+                     params={"countryCode": "FR", **params}, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
+def _tidal_track(t):
+    return {"name": t.get("title", "") + (f" ({t['version']})" if t.get("version") else ""),
+            "artists": [a["name"] for a in t.get("artists", [])] or [t.get("artist", {}).get("name", "")],
+            "isrc": t.get("isrc", "") or "", "duration": t.get("duration", 0)}
+
+
+def _tidal_paged(path):
+    items, offset = [], 0
+    while True:
+        d = _tidal(path, limit=100, offset=offset)
+        items += [i.get("item", i) for i in d.get("items", [])]
+        offset += 100
+        if offset >= d.get("totalNumberOfItems", 0) or not d.get("items"):
+            return items
+
+
+async def handle_tidal(ws, session, url: str) -> bool:
+    m = re.search(r"tidal\.com/(?:browse/)?(track|album|playlist|artist|mix)/([\w-]+)", url)
+    if not m:
+        return False
+    kind, tid = m.groups()
+    loop = asyncio.get_event_loop()
+    run = lambda f, *a: loop.run_in_executor(None, f, *a)
+    try:
+        if kind == "track":
+            t = await run(_tidal, f"tracks/{tid}")
+            await send_msg(ws, "info", f"Track: {t['title']} by {t['artist']['name']}")
+            await download_tracks_from_spotify(ws, session, [_tidal_track(t)])
+        elif kind == "album":
+            a = await run(_tidal, f"albums/{tid}")
+            await send_msg(ws, "info", f"Album: {a['title']} by {a['artist']['name']}")
+            dz = await run(deezer_album_by_upc, a.get("upc", ""))
+            if dz:
+                await send_msg(ws, "info", f"Exact match on Deezer (UPC {a['upc']})")
+                await handle_deezer_url(ws, session, f"https://www.deezer.com/album/{dz}")
+            else:
+                tracks = [_tidal_track(t) for t in await run(_tidal_paged, f"albums/{tid}/items")]
+                await rip_album_by_name(ws, session, a["title"], a["artist"]["name"], tracks)
+        elif kind == "playlist":
+            p = await run(_tidal, f"playlists/{tid}")
+            tracks = [_tidal_track(t) for t in await run(_tidal_paged, f"playlists/{tid}/items")
+                      if t.get("title")]
+            await send_msg(ws, "info", f"Playlist: {p['title']} ({len(tracks)} tracks)")
+            await download_tracks_from_spotify(ws, session, tracks, playlist_name=p["title"])
+        elif kind == "mix":
+            tracks = [_tidal_track(t) for t in await run(_tidal_paged, f"mixes/{tid}/items") if t.get("title")]
+            await send_msg(ws, "info", f"Playlist: TIDAL Mix ({len(tracks)} tracks)")
+            await download_tracks_from_spotify(ws, session, tracks, playlist_name="TIDAL Mix")
+        else:
+            a = await run(_tidal, f"artists/{tid}")
+            await send_msg(ws, "info", f"Artist: {a['name']}")
+            await rip_artist_by_name(ws, session, a["name"])
+        return True
+    except requests.RequestException as e:
+        await send_msg(ws, "info", f"TIDAL API unavailable ({e}), reading the page instead...")
+        return False
+
+
+def _og(url: str, ua: str = None):
+    """Balises OpenGraph d'une page (ua bot : beaucoup de sites ne les servent qu'aux robots)."""
+    import html as _html
+    try:
+        r = requests.get(url, headers={"User-Agent": ua or PAGE_UA["User-Agent"], "Accept-Language": "en"},
+                         timeout=20, allow_redirects=True)
+        t = r.content.decode("utf-8", "replace")
+    except Exception:
+        return {}
+    tags = {}
+    for tag in re.findall(r"<meta\b[^>]*>", t):
+        k = re.search(r'(?:property|name)="([^"]+)"', tag)
+        v = re.search(r'content="([^"]*)"', tag)
+        if k and v:
+            tags.setdefault(k.group(1), _html.unescape(v.group(1)))
+    return tags
+
+
+FB_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+
+
+async def handle_qobuz(ws, session, url: str) -> bool:
+    m = re.search(r"qobuz\.com/(?:[a-z]{2}-[a-z]{2}/)?(album|track|artist|playlist|interpreter)/(?:[^/]+/)*?([\w]+)/?(?:\?|$)", url)
+    if not m:
+        return False
+    kind, qid = m.groups()
+    kind = "artist" if kind == "interpreter" else kind
+    loop = asyncio.get_event_loop()
+    og = await loop.run_in_executor(None, _og, f"https://open.qobuz.com/{kind}/{qid}", FB_UA)
+    title = re.sub(r"\s+is on Qobuz\.com$", "", og.get("og:title", "")).strip()
+    if not title:
+        return False
+    by = re.match(r"(.+?)\s+by\s+(.+)$", title)
+    if kind == "album" and by:
+        await send_msg(ws, "info", f"Album: {by.group(1)} by {by.group(2)}")
+        await rip_album_by_name(ws, session, by.group(1), by.group(2), [])
+    elif kind == "track" and by:
+        await send_msg(ws, "info", f"Track: {title}")
+        await download_tracks_from_spotify(ws, session, [{"name": by.group(1), "artists": [by.group(2)], "isrc": ""}])
+    elif kind == "artist":
+        await send_msg(ws, "info", f"Artist: {title}")
+        await rip_artist_by_name(ws, session, title)
+    else:
+        await send_msg(ws, "error", f"Qobuz playlist '{title}': Qobuz only shows its tracks to signed-in users. "
+                                    "Share it from Spotify/Deezer/Tidal or paste the track links instead.")
+    return True
+
+
+async def handle_lastfm(ws, session, url: str) -> bool:
+    path = urllib.parse.unquote_plus(urllib.parse.urlparse(url).path)
+    m = re.match(r"^/(?:[a-z]{2}/)?music/([^/]+)(?:/(_)/([^/]+)|/([^/+][^/]*))?/?$", path)
+    if not m:
+        return False
+    artist, _, track, album = m.groups()
+    if track:
+        await send_msg(ws, "info", f"Track: {track} by {artist}")
+        await download_tracks_from_spotify(ws, session, [{"name": track, "artists": [artist], "isrc": ""}])
+    elif album:
+        await send_msg(ws, "info", f"Album: {album} by {artist}")
+        await rip_album_by_name(ws, session, album, artist, [])
+    else:
+        await send_msg(ws, "info", f"Artist: {artist}")
+        await rip_artist_by_name(ws, session, artist)
+    return True
+
+
+async def handle_apple_artist(ws, session, url: str) -> bool:
+    m = re.search(r"music\.apple\.com/.*/artist/(?:[^/]+/)?(\d+)", url)
+    if not m:
+        return False
+    try:
+        r = requests.get("https://itunes.apple.com/lookup", params={"id": m.group(1)}, timeout=15).json()
+        name = r["results"][0]["artistName"]
+    except Exception:
+        return False
+    await send_msg(ws, "info", f"Artist: {name}")
+    await rip_artist_by_name(ws, session, name)
+    return True
+
+
+def _is_artist_page(url: str) -> bool:
+    u = urllib.parse.urlparse(url)
+    host, parts = u.netloc.lower(), [p for p in u.path.split("/") if p]
+    if "youtube.com" in host:
+        return bool(parts) and (parts[0].startswith("@") or parts[0] in ("channel", "c", "user")) \
+            and not any(p in ("playlist", "watch") for p in parts)
+    if "soundcloud.com" in host:
+        return len(parts) == 1 or (len(parts) == 2 and parts[1] in ("tracks", "albums", "sets", "popular-tracks"))
+    if host.endswith("bandcamp.com"):
+        return not parts or parts[0] == "music"
+    return False
+
+
+def _artist_page_name(url: str):
+    info = ytdlp_info_items(url, 1)
+    name = ""
+    if info:
+        name = info.get("channel") or info.get("uploader") or info.get("title") or ""
+    if not name:
+        name = _og(url).get("og:title", "")
+    name = re.sub(r"^Discography of\s+|\s*-\s*(Videos|Home|Topic)$|\s*\((All|Tracks)\)$", "", name).strip()
+    return name
+
+
+def ytdlp_info_items(url: str, n: int):
+    try:
+        out = subprocess.run([YTDLP_BIN, "-J", "--flat-playlist", "--no-warnings",
+                              "--playlist-items", f"1:{n}", url], capture_output=True, text=True, timeout=120)
+        return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
+    except Exception:
+        return None
+
+
+async def handle_artist_page(ws, session, url: str) -> bool:
+    loop = asyncio.get_event_loop()
+    name = await loop.run_in_executor(None, _artist_page_name, url)
+    if not name:
+        return False
+    await send_msg(ws, "info", f"Artist: {name}")
+    if await rip_artist_by_name(ws, session, name, quiet_miss=True):
+        return True
+    await send_msg(ws, "info", f"'{name}' isn't an artist on Deezer: ripping the tracks on this page instead.")
+    return False
+
+
+SHARE_TEXT_RE = re.compile(
+    r"^(?:check out|listen to|i'?m listening to|now playing:?|écoute|ecoute)\s+(.+?)\s+(?:by|de|par)\s+(.+?)"
+    r"(?:\s+on\s+[A-Z][\w ]+)?[.!:]*$", re.IGNORECASE)
+
+
+async def handle_any_url_or_text(ws, session, url: str, text: str):
+    """Lien d'une plateforme qu'on ne sait pas lire : on tente le texte partage
+    autour ('Check out X by Y on Amazon Music https://...')."""
+    rest = URL_IN_TEXT.sub("", text).strip(" \n-–:")
+    m = SHARE_TEXT_RE.match(rest) or re.match(r"(.+?)\s+(?:by|par|de)\s+(.+)$", rest)
+    if rest and m:
+        name, artist = m.group(1).strip(" \"'“”"), m.group(2).strip(" \"'“”")
+        if re.search(r"/albums?/|/album\b", url):
+            await send_msg(ws, "info", f"Album: {name} by {artist}")
+            await rip_album_by_name(ws, session, name, artist, [])
+        elif re.search(r"/artists?/", url):
+            await rip_artist_by_name(ws, session, artist or name)
+        else:
+            await send_msg(ws, "info", f"Track: {name} by {artist}")
+            await download_tracks_from_spotify(ws, session, [{"name": name, "artists": [artist], "isrc": ""}])
+        return True
+    return False
+
+
+async def handle_any_url(ws, session, url: str):
+    """Lien d'une autre plateforme que Spotify / Deezer."""
+    loop = asyncio.get_event_loop()
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if "tidal.com" in host and await handle_tidal(ws, session, url):
+        return
+    if "qobuz.com" in host and await handle_qobuz(ws, session, url):
+        return
+    if ("last.fm" in host or "lastfm." in host) and await handle_lastfm(ws, session, url):
+        return
+    if "music.apple.com" in host and "/artist/" in url and await handle_apple_artist(ws, session, url):
+        return
+    if _is_artist_page(url) and await handle_artist_page(ws, session, url):
+        return
+    meta = None
+    if not any(host == h or host.endswith("." + h) for h in YTDLP_FIRST):
+        await send_msg(ws, "info", "Reading the page...")
+        meta = await loop.run_in_executor(None, page_metadata, url)
+    if meta and meta["tracks"]:
+        kind, name, artist = meta["kind"], meta["name"], meta.get("artist", "")
+        label = {"track": "Track", "album": "Album", "playlist": "Playlist"}[kind]
+        extra = f" by {artist}" if artist and kind != "playlist" else ""
+        await send_msg(ws, "info", f"{label}: {name}{extra} ({len(meta['tracks'])} tracks)")
+        if kind == "album" and artist:
+            await rip_album_by_name(ws, session, name, artist, meta["tracks"])
+        else:
+            await download_tracks_from_spotify(ws, session, meta["tracks"],
+                                               playlist_name=name if kind == "playlist" else None)
+        return
+
+    await send_msg(ws, "info", "Reading the link with yt-dlp...")
+    info = await loop.run_in_executor(None, ytdlp_info, url)
+    if not info:
+        if await handle_any_url_or_text(ws, session, url, getattr(ws, "_shared_text", "") or ""):
+            return
+        await send_msg(ws, "error", "Unsupported link: no music found at this address. "
+                                    "Try sharing it with its title (e.g. 'Song by Artist').")
+        return
+    entries = [e for e in (info.get("entries") or []) if e]
+    # A discography page lists albums, not tracks: open each album.
+    if entries and all(re.search(r"/(album|sets)/", e.get("url") or "") for e in entries):
+        nested = []
+        for e in entries[:40]:
+            sub = await loop.run_in_executor(None, ytdlp_info, e["url"])
+            nested += [x for x in (sub or {}).get("entries") or [] if x]
+        entries = nested
+        info = {**info, "title": None}
+    if entries:
+        tracks = [_ytdlp_entry_to_track(e) for e in entries]
+        tracks = [t for t in tracks if t["name"]]
+        name = re.sub(r"^Album\s*-\s*", "", info.get("title") or "")
+        album_artist = next((e.get("album_artist") for e in entries
+                             if e.get("album_type") == "album" and e.get("album_artist")), None)
+        if not album_artist and re.search(r"bandcamp\.com/album/", url):
+            m = re.match(r"(.+),\s+by\s+(.+)$", _og(url).get("og:title", ""))
+            if m:
+                name, album_artist = m.group(1), m.group(2)
+        if ("list=OLAK5uy" in url or album_artist) and tracks:
+            artist = album_artist or (tracks[0]["artists"] or [""])[0]
+            await send_msg(ws, "info", f"Album: {name} by {artist} ({len(tracks)} tracks)")
+            await rip_album_by_name(ws, session, name, artist, tracks)
+            return
+        await send_msg(ws, "info", f"Playlist: {name or 'Playlist'} ({len(tracks)} tracks)")
+        await download_tracks_from_spotify(ws, session, tracks, playlist_name=name or None)
+    else:
+        t = _ytdlp_entry_to_track(info)
+        await send_msg(ws, "info", f"Track: {t['name']} by {', '.join(t['artists']) or '?'}")
+        await download_tracks_from_spotify(ws, session, [t])
+
+
+async def handle_text_track(ws, session, text: str):
+    """Texte partage sans lien exploitable : 'Titre by Artiste' (Shazam...)
+    ou 'Artiste - Titre'. On cherche UN son, jamais une discographie."""
+    text = re.sub(r"^I used Shazam to discover\s+", "", text.strip(), flags=re.IGNORECASE)
+    text = URL_IN_TEXT.sub("", text).strip(" .")
+    m = re.match(r"(.+?)\s+by\s+(.+)$", text, re.IGNORECASE)
+    track = ({"name": m.group(1), "artists": [m.group(2)], "isrc": ""} if m
+             else {"name": text, "artists": [], "isrc": ""})
+    await send_msg(ws, "info", f"Track: {text}")
+    await download_tracks_from_spotify(ws, session, [track])
+
+
+async def handle_input(ws, session, user_input: str):
+    m = re.search(r"spotify:(track|album|playlist|artist):([A-Za-z0-9]+)", user_input)
+    if m and "http" not in user_input:
+        user_input = f"https://open.spotify.com/{m.group(1)}/{m.group(2)}"
+    try:
+        ws._shared_text = user_input
+    except AttributeError:
+        pass
+    url = extract_url(user_input)
+    if url:
+        loop = asyncio.get_event_loop()
+        url = await loop.run_in_executor(None, resolve_short_link, url)
+        url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", url)
+    if url and "spotify.com" in url:
+        await handle_spotify(ws, session, url)
+    elif url and "deezer.com" in url:
+        await handle_deezer_url(ws, session, url)
+    elif url and "shazam.com" in url:
+        await handle_text_track(ws, session, user_input)
+    elif url:
+        await handle_any_url(ws, session, url)
+    elif user_input.lower() in ("help", "?", "h"):
+        await show_help(ws)
+    elif user_input.lower() in ("quit", "exit", "q"):
+        await send_msg(ws, "info", "Bye.")
+        await ws.close()
+    elif getattr(ws, "noninteractive", False):
+        # App / background job: a typed or shared text is one song, never a discography pick.
+        await handle_text_track(ws, session, user_input)
+    else:
+        await handle_search(ws, session, user_input)
+
+
+async def show_help(ws):
+    await send_msg(ws, "info", "Commands:")
+    await send_msg(ws, "info", "  <Spotify URL>  - download track/album/playlist")
+    await send_msg(ws, "info", "  <Deezer URL>   - download directly")
+    await send_msg(ws, "info", "  <search text>  - search Deezer & pick")
+    await send_msg(ws, "info", "  help, quit")
+
+
+def deezer_get_playlist_info(playlist_id):
+    try:
+        api_url = f"https://api.deezer.com/playlist/{playlist_id}"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        name = data.get("title", "Deezer Playlist")
+        tracks_raw = data.get("tracks", {}).get("data", [])
+        tracks = []
+        for t in tracks_raw:
+            if not t.get("readable", True):
+                continue
+            tracks.append({
+                "id": t["id"],
+                "name": t.get("title", "?"),
+                "artist": t.get("artist", {}).get("name", "?"),
+                "duration": t.get("duration", 0),
+            })
+        if data.get("nb_tracks", 0) > len(tracks_raw):
+            offset = len(tracks_raw)
+            while offset < data.get("nb_tracks", 0):
+                try:
+                    purl = f"https://api.deezer.com/playlist/{playlist_id}/tracks?index={offset}&limit=100"
+                    preq = urllib.request.Request(purl, headers={"User-Agent": "streamrip-web/1.0"})
+                    with urllib.request.urlopen(preq, timeout=15) as pr:
+                        pdata = json.loads(pr.read().decode("utf-8"))
+                    for t in pdata.get("data", []):
+                        tracks.append({
+                            "id": t["id"],
+                            "name": t.get("title", "?"),
+                            "artist": t.get("artist", {}).get("name", "?"),
+                            "duration": t.get("duration", 0),
+                        })
+                    offset += 100
+                    if not pdata.get("data"):
+                        break
+                except Exception:
+                    break
+        return name, tracks
+    except Exception as e:
+        return None, []
+
+
+def _create_navidrome_playlist(ws, playlist_name, track_names):
+    all_audio = set(f for f in os.listdir(MUSIC_DIR) if f.endswith((".flac", ".mp3", ".m4a")))
+    entries = []
+    for name in track_names:
+        found = None
+        for ext in (".flac", ".mp3", ".m4a"):
+            exact = f"{name}{ext}"
+            if exact in all_audio:
+                found = exact
+                break
+        if not found:
+            prefix = name[:20].lower()
+            for f in sorted(all_audio):
+                if f.lower().startswith(prefix):
+                    found = f
+                    break
+        entries.append(found or f"{name}.flac")
+
+    safe_name = re.sub(r'\.(wav|mp3|flac|m4a|ogg)$', '', playlist_name, flags=re.IGNORECASE)
+    safe_name = re.sub(r'[/\\:*?"<>|]', '-', safe_name).strip()[:80]
+    if not safe_name:
+        safe_name = "playlist"
+    m3u_path = os.path.join(MUSIC_DIR, f"{safe_name}.m3u8")
+    with open(m3u_path, "w", encoding="utf-8") as f:
+        f.write("#EXTM3U\n")
+        for pf in entries:
+            title = pf.rsplit(".", 1)[0] if "." in pf else pf
+            f.write(f"#EXTINF:-1,{title}\n{pf}\n")
+
+    return safe_name, len(entries)
+
+
+async def handle_deezer_url(ws, session, url: str):
+    clean = re.sub(r'deezer\.com/[a-z]{2}/', 'deezer.com/', url)
+
+    if "/playlist/" in clean:
+        pid = clean.split("/playlist/")[-1].split("?")[0].split("&")[0]
+        await send_msg(ws, "info", f"Fetching Deezer playlist info...")
+        loop = asyncio.get_event_loop()
+        name, tracks = await loop.run_in_executor(None, deezer_get_playlist_info, pid)
+        if not tracks:
+            await send_msg(ws, "error", "Could not fetch playlist or no tracks found.")
+            return
+        await send_msg(ws, "info", f"Playlist: {name} ({len(tracks)} tracks)")
+        import shutil as _shutil
+        _du = _shutil.disk_usage(MUSIC_DIR)
+        _free_gb = _du.free / (1024**3)
+        _total_sec = sum(t.get("duration", 0) for t in tracks)
+        _est_mb = _total_sec * FLAC_MB_PER_SEC
+        _est_gb = _est_mb / 1024
+        await send_msg(ws, "info", f"Estimated size: ~{_est_gb:.1f} GB | Free space: {_free_gb:.0f} GB")
+        if _est_gb > _free_gb:
+            await send_msg(ws, "error", f"Not enough space! Need ~{_est_gb:.1f} GB but only {_free_gb:.0f} GB free.")
+            return
+        ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
+        if not ans.lower().startswith("y"):
+            await send_msg(ws, "info", "Cancelled.")
+            return
+
+        track_names = [f"{t['artist']} - {t['name']}" for t in tracks]
+        urls = [f"https://www.deezer.com/track/{t['id']}" for t in tracks]
+        success = 0
+        failed = 0
+        await send_msg(ws, "info", f"Downloading {len(urls)} tracks one by one...")
+        for i, url in enumerate(urls, 1):
+            await send_msg(ws, "info", f"[{i}/{len(urls)}] {track_names[i-1]}")
+            try:
+                code = await run_rip_url(url, lambda t, m: send_msg(ws, t, m),
+                                         config_path=session["config_path"])
+                if code == 0:
+                    success += 1
+                else:
+                    failed += 1
+            except Exception:
+                failed += 1
+
+        safe, count = await loop.run_in_executor(
+            None, lambda: _create_navidrome_playlist(ws, name, track_names)
+        )
+        await send_msg(ws, "success", f"Playlist created: {safe} ({count} tracks)")
+        await send_msg(ws, "success" if failed == 0 else "info",
+            f"DONE. {success} downloaded, {failed} failed.")
+        await trigger_navidrome_rescan(ws)
+        await make_playlists_public(ws, expected_name=safe)
+    else:
+        await send_msg(ws, "info", f"Downloading: {clean}")
+        code = await run_rip_url(clean, lambda t, m: send_msg(ws, t, m),
+                                 config_path=session["config_path"])
+        if code == 0:
+            await send_msg(ws, "success", "Download complete.")
+            await trigger_navidrome_rescan(ws)
+        else:
+            await send_msg(ws, "error", f"Download failed (exit code {code})")
+
+
+async def handle_spotify(ws, session, spotify_url: str):
+    if "/album/" in spotify_url:
+        loop = asyncio.get_event_loop()
+        sp_id = spotify_url.split("/album/")[-1].split("?")[0].split("/")[0]
+        album = await loop.run_in_executor(None, spotify_album_info, sp_id)
+        if album:
+            await send_msg(ws, "info", f"Album: {album['name']} by {album['artist']}")
+            dz = await loop.run_in_executor(None, deezer_album_by_upc, album.get("upc", ""))
+            if dz:
+                await send_msg(ws, "info", f"Exact match on Deezer (UPC {album['upc']})")
+                await handle_deezer_url(ws, session, f"https://www.deezer.com/album/{dz}")
+                return
+            await rip_album_by_name(ws, session, album["name"], album["artist"], album["tracks"])
+            return
+    await send_msg(ws, "info", "Fetching Spotify metadata...")
+    meta = await get_spotify_metadata(spotify_url)
+    if "error" in meta:
+        await send_msg(ws, "error", f"Spotify error: {meta['error']}")
+        return
+
+    mtype = meta["type"]
+    if mtype == "track":
+        artist = ", ".join(meta["artists"])
+        await send_msg(
+            ws,
+            "info",
+            f"Track: {meta['name']} by {artist}",
+        )
+        ans = await ask(ws, "Download this track? (y/n)", ["y", "n"])
+        if ans.lower().startswith("y"):
+            await download_tracks_from_spotify(ws, session, [meta])
+    elif mtype == "album":
+        artist = ", ".join(meta.get("artists", [])) or "?"
+        await send_msg(
+            ws,
+            "info",
+            f"Album: {meta['name']} by {artist} ({len(meta['tracks'])} tracks)",
+        )
+        ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
+        if ans.lower().startswith("y"):
+            await download_tracks_from_spotify(ws, session, meta["tracks"])
+    elif mtype == "playlist":
+        await send_msg(ws, "info", f"Playlist: {meta['name']} ({len(meta['tracks'])} tracks)")
+        import shutil as _shutil
+        _du = _shutil.disk_usage(MUSIC_DIR)
+        _free_gb = _du.free / (1024**3)
+        _total_sec = sum(t.get("duration", 0) for t in meta["tracks"])
+        _est_gb = (_total_sec * FLAC_MB_PER_SEC) / 1024
+        await send_msg(ws, "info", f"Estimated size: ~{_est_gb:.1f} GB | Free space: {_free_gb:.0f} GB")
+        if _est_gb > _free_gb:
+            await send_msg(ws, "error", f"Not enough space! Need ~{_est_gb:.1f} GB but only {_free_gb:.0f} GB free.")
+            return
+        ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
+        if ans.lower().startswith("y"):
+            await download_tracks_from_spotify(ws, session, meta["tracks"], playlist_name=meta["name"])
+    elif mtype == "artist":
+        await handle_spotify_artist(ws, session, meta["name"])
+    else:
+        await send_msg(ws, "error", f"Unknown Spotify type: {mtype}")
+async def handle_spotify_artist(ws, session, name: str):
+    return await rip_artist_by_name(ws, session, name)
+
+
+async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -> bool:
+    """Discographie Deezer d'un artiste vu sur une autre plateforme. Le nom
+    doit correspondre exactement (accents/ponctuation ignores) : mieux vaut
+    echouer que telecharger la discographie d'un homonyme."""
+    loop = asyncio.get_event_loop()
+    name = re.sub(r"\s*-\s*Topic$|VEVO$|\s+on\s+\w+$", "", (name or "").strip()).strip()
+    if not name:
+        return False
+    found = await loop.run_in_executor(None, deezer_search_artists, name, 10)
+    exact = [a for a in found if _norm(a.get("name", "")) == _norm(name)]
+    if not exact:
+        if not quiet_miss:
+            await send_msg(ws, "error", f"Artist '{name}' not found on Deezer.")
+        return False
+    artist = max(exact, key=lambda a: a.get("nb_fan", 0))
+    nb_albums = artist.get("nb_album", 0) or 0
+    size_mb = nb_albums * AVG_ALBUM_TRACKS * AVG_TRACK_SEC * FLAC_MB_PER_SEC
+    await send_msg(ws, "info",
+        f"Artist: {artist['name']} on Deezer ({nb_albums} albums, ~{format_size(size_mb)})")
+    ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
+    if not ans.lower().startswith("y"):
+        await send_msg(ws, "info", "Cancelled.")
+        return True
+    t = await _download_artist_bg(artist, session["config_path"],
+                                  log=lambda k, m: send_msg(ws, k, m))
+    await send_msg(ws, "success" if t["failed"] == 0 else "info",
+        f"DONE. {t['completed']} downloaded, {t['failed']} failed.")
+    await trigger_navidrome_rescan(ws)
+    return True
+
+
+async def download_tracks_from_spotify(ws, session, tracks, playlist_name=None):
+    await send_msg(ws, "info", f"Matching {len(tracks)} tracks on Deezer...")
+    matched_urls = []
+    matched_names = []
+    failed = []
+    loop = asyncio.get_event_loop()
+
+    for i, t in enumerate(tracks, 1):
+        raw_artists = [a for a in t.get("artists", []) if a and a.strip()]
+        artist = ", ".join(raw_artists) if raw_artists else ""
+        title = t["name"]
+        isrc = t.get("isrc", "")
+
+        if not artist and " - " in title:
+            parts = title.split(" - ", 1)
+            if len(_clean_title(parts[1])) >= 3:
+                artist = parts[0].strip()
+                title = parts[1].strip()
+
+        if title.lower().endswith((".wav", ".mp3", ".flac", ".m4a")):
+            title = title.rsplit(".", 1)[0]
+
+        display = f"{artist or '?'} - {title}"
+        await send_msg(ws, "info", f"[{i}/{len(tracks)}] {display}")
+
+        if isrc:
+            dz = await loop.run_in_executor(None, deezer_search_by_isrc, isrc)
+            if dz:
+                await send_msg(ws, "info", f"    ISRC exact: {dz['artist']['name']} - {dz['title']}")
+                matched_urls.append(f"https://www.deezer.com/track/{dz['id']}")
+                matched_names.append(f"{dz['artist']['name']} - {dz['title']}")
+                await asyncio.sleep(0.2)
+                continue
+
+        if artist:
+            cands = await loop.run_in_executor(None, deezer_search_track, artist, title)
+        else:
+            cands = await loop.run_in_executor(None, deezer_search_api, f'track:"{title}"', 5)
+            if not cands:
+                cands = await loop.run_in_executor(None, deezer_search_api, title, 5)
+
+        if not cands:
+            await send_msg(ws, "error", "    not found on Deezer")
+            failed.append(display)
+            continue
+
+        best, score = find_best_match(cands, artist, title)
+
+        if score < MIN_MATCH_SCORE:
+            await send_msg(ws, "error", f"    uncertain - skipped (best: {best['artist']['name']} - {best['title']}, {score:.2f})")
+            failed.append(display)
+            continue
+
+        await send_msg(ws, "info", f"    match: {best['artist']['name']} - {best['title']} ({score:.2f})")
+        matched_urls.append(f"https://www.deezer.com/track/{best['id']}")
+        matched_names.append(f"{best['artist']['name']} - {best['title']}")
+        await asyncio.sleep(0.3)
+
+    if not matched_urls:
+        await send_msg(ws, "error", "Nothing to download.")
+        return
+
+    await send_msg(ws, "info", f"Checking {len(matched_urls)} tracks availability...")
+    import concurrent.futures
+
+    def _check_readable(url):
+        tid = url.split("/track/")[-1]
+        try:
+            api = f"https://api.deezer.com/track/{tid}"
+            req = urllib.request.Request(api, headers={"User-Agent": "streamrip-web/1.0"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read().decode()).get("readable", True)
+        except Exception:
+            return True
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
+        results = list(ex.map(_check_readable, matched_urls))
+
+    clean_urls = []
+    skipped_urls = []
+    for url, ok in zip(matched_urls, results):
+        if ok:
+            clean_urls.append(url)
+        else:
+            skipped_urls.append(url)
+
+    await send_msg(ws, "info", f"{len(clean_urls)} downloadable, {len(skipped_urls)} unavailable (skipped)")
+
+    if clean_urls:
+        await send_msg(ws, "info", f"Downloading {len(clean_urls)} tracks...")
+        await run_rip_file(clean_urls, lambda t, m: send_msg(ws, t, m),
+                           config_path=session["config_path"])
+
+    await send_msg(ws, "success",
+        f"DONE. {len(clean_urls)} downloaded, {len(skipped_urls)} unavailable, {len(failed)} no match.")
+    if failed:
+        await send_msg(ws, "info", "No match tracks:")
+        for f in failed:
+            await send_msg(ws, "info", f"  - {f}")
+
+    if playlist_name:
+        all_audio = set(f for f in os.listdir(MUSIC_DIR) if f.endswith((".flac", ".mp3", ".m4a")))
+        playlist_entries = []
+        for name in matched_names:
+            found = None
+            for ext in (".flac", ".mp3", ".m4a"):
+                exact = f"{name}{ext}"
+                if exact in all_audio:
+                    found = exact
+                    break
+            if not found:
+                prefix = name[:20].lower()
+                for f in sorted(all_audio):
+                    if f.lower().startswith(prefix):
+                        found = f
+                        break
+            playlist_entries.append(found or f"{name}.flac")
+
+        safe_name = re.sub(r'\.(wav|mp3|flac|m4a|ogg)$', '', playlist_name, flags=re.IGNORECASE)
+        safe_name = re.sub(r'[/\\:*?"<>|]', '-', safe_name).strip()[:80]
+        if not safe_name:
+            safe_name = "playlist"
+        m3u_path = os.path.join(MUSIC_DIR, f"{safe_name}.m3u8")
+        with open(m3u_path, "w", encoding="utf-8") as f:
+            f.write("#EXTM3U\n")
+            for pf in playlist_entries:
+                title = pf.rsplit(".", 1)[0] if "." in pf else pf
+                f.write(f"#EXTINF:-1,{title}\n{pf}\n")
+        await send_msg(ws, "success", f"Playlist created: {safe_name} ({len(playlist_entries)} tracks)")
+
+    await trigger_navidrome_rescan(ws)
+    if playlist_name:
+        await make_playlists_public(ws, expected_name=safe_name)
+
+
+FLAC_MB_PER_SEC = 0.117
+AVG_TRACK_SEC = 240
+AVG_ALBUM_TRACKS = 12
+
+
+def format_size(mb):
+    if mb >= 1024:
+        return f"~{mb / 1024:.1f} GB"
+    if mb >= 1:
+        return f"~{mb:.0f} MB"
+    return f"~{mb * 1024:.0f} KB"
+
+
+async def handle_search(ws, session, query: str):
+    await send_msg(ws, "info", f"Searching Deezer for: {query}")
+    loop = asyncio.get_event_loop()
+
+    artists, albums, tracks = await asyncio.gather(
+        loop.run_in_executor(None, deezer_search_artists, query, 5),
+        loop.run_in_executor(None, deezer_search_albums, query, 3),
+        loop.run_in_executor(None, deezer_search_api, query, 5),
+    )
+
+    if not (artists or albums or tracks):
+        await send_msg(ws, "error", "No results.")
+        return
+
+    artists.sort(key=lambda a: a.get("nb_fan", 0), reverse=True)
+    options = []
+    for a in artists:
+        nb_albums = a.get("nb_album", 0) or 0
+        size_mb = nb_albums * AVG_ALBUM_TRACKS * AVG_TRACK_SEC * FLAC_MB_PER_SEC
+        size_str = f"  {format_size(size_mb)}" if nb_albums else ""
+        options.append({
+            "kind": "artist",
+            "data": a,
+            "label": f"[ARTIST] {a['name']} - download all ({nb_albums} albums){size_str}",
+        })
+    for al in albums:
+        artist = al.get("artist", {}).get("name", "?")
+        nb_t = al.get("nb_tracks", 0) or 0
+        size_mb = nb_t * AVG_TRACK_SEC * FLAC_MB_PER_SEC
+        size_str = f"  {format_size(size_mb)}" if nb_t else ""
+        options.append({
+            "kind": "album",
+            "data": al,
+            "label": f"[ALBUM] {artist} - {al['title']} ({nb_t} tracks){size_str}",
+        })
+    for t in tracks:
+        artist = t.get("artist", {}).get("name", "?")
+        duration = t.get("duration", 0) or 0
+        size_mb = duration * FLAC_MB_PER_SEC
+        size_str = f"  {format_size(size_mb)}" if duration else ""
+        album = t.get("album", {}).get("title")
+        suffix = f"  [{album}]" if album else ""
+        options.append({
+            "kind": "track",
+            "data": t,
+            "label": f"[TRACK] {artist} - {t['title']}{suffix}{size_str}",
+        })
+
+    formatted = [f"{i+1}. {opt['label']}" for i, opt in enumerate(options)]
+    choice = await ask(ws, "Pick (ex: 1 3 5 for multiple) or 'n':", formatted)
+
+    if choice.lower().strip() in ("n", ""):
+        await send_msg(ws, "info", "Cancelled.")
+        return
+
+    indices = []
+    for part in choice.replace(",", " ").split():
+        if part.isdigit():
+            idx = int(part) - 1
+            if 0 <= idx < len(options) and idx not in indices:
+                indices.append(idx)
+
+    if not indices:
+        await send_msg(ws, "error", "Invalid selection.")
+        return
+
+    for idx in indices:
+        selected = options[idx]
+        kind = selected["kind"]
+        data = selected["data"]
+
+        if kind == "artist":
+            asyncio.create_task(_download_artist_bg(data, session["config_path"]))
+            await send_msg(ws, "success", f"Started: {data['name']} ({data.get('nb_album','?')} albums)")
+        elif kind == "album":
+            asyncio.create_task(_download_album_bg(data, session["config_path"]))
+            await send_msg(ws, "success", f"Started: {data.get('artist',{}).get('name','?')} - {data.get('title','?')}")
+        else:
+            await download_track(ws, session, data)
+
+
+def deezer_get_artist_albums(artist_id, limit=100):
+    try:
+        url = f"https://api.deezer.com/artist/{artist_id}/albums?limit={limit}"
+        req = urllib.request.Request(url, headers={"User-Agent": "streamrip-web/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8")).get("data", [])
+    except Exception:
+        return []
+
+
+async def broadcast(msg):
+    dead = set()
+    for ws in CONNECTED_CLIENTS:
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            dead.add(ws)
+    CONNECTED_CLIENTS.difference_update(dead)
+
+
+async def progress_broadcaster():
+    while True:
+        await asyncio.sleep(1)
+        active = [t for t in ACTIVE_TASKS.values() if t["status"] == "active"]
+        if not active or not CONNECTED_CLIENTS:
+            continue
+        for task in active:
+            await broadcast({
+                "type": "download_progress",
+                "task_id": task["task_id"],
+                "name": task["name"],
+                "kind": task["kind"],
+                "completed": task["completed"],
+                "total": task["total"],
+                "failed": task["failed"],
+                "current": task["current"],
+            })
+
+
+async def _download_artist_bg(artist, config_path=None, log=None):
+    import uuid
+    task_id = uuid.uuid4().hex[:8]
+    albums = deezer_get_artist_albums(artist["id"])
+    all_tracks = []
+    for album in albums:
+        tracks = deezer_get_album_tracks(album["id"])
+        for tr in tracks:
+            all_tracks.append({
+                "url": f"https://www.deezer.com/track/{tr['id']}",
+                "label": f"{tr.get('artist',{}).get('name','?')} - {tr.get('title','?')}",
+            })
+    total = len(all_tracks)
+    ACTIVE_TASKS[task_id] = {
+        "task_id": task_id, "name": artist["name"], "kind": "artist",
+        "total": total, "completed": 0, "failed": 0,
+        "current": "Starting...", "status": "active",
+    }
+    await broadcast({"type": "download_start", "task_id": task_id,
+                     "name": artist["name"], "kind": "artist", "total": total})
+    for i, tr in enumerate(all_tracks, 1):
+        ACTIVE_TASKS[task_id]["current"] = tr["label"]
+        if log:
+            await log("info", f"[{i}/{total}] {tr['label']}")
+        code = await run_rip_url(tr["url"], lambda t, m: None,
+                                 config_path=config_path)
+        if code == 0:
+            ACTIVE_TASKS[task_id]["completed"] += 1
+        else:
+            ACTIVE_TASKS[task_id]["failed"] += 1
+    ACTIVE_TASKS[task_id]["status"] = "completed"
+    ACTIVE_TASKS[task_id]["current"] = ""
+    subprocess.run(["touch", MUSIC_DIR], check=False)
+    t = ACTIVE_TASKS[task_id]
+    await broadcast({"type": "download_complete", "task_id": task_id,
+                     "name": artist["name"], "completed": t["completed"],
+                     "failed": t["failed"], "total": total})
+    asyncio.get_running_loop().call_later(120, ACTIVE_TASKS.pop, task_id, None)
+    return t
+
+
+async def _download_album_bg(album, config_path=None):
+    import uuid
+    task_id = uuid.uuid4().hex[:8]
+    title = album.get("title", "?")
+    artist_name = album.get("artist", {}).get("name", "?")
+    label = f"{artist_name} - {title}"
+    tracks = deezer_get_album_tracks(album["id"])
+    total = len(tracks)
+    ACTIVE_TASKS[task_id] = {
+        "task_id": task_id, "name": label, "kind": "album",
+        "total": total, "completed": 0, "failed": 0,
+        "current": "Starting...", "status": "active",
+    }
+    await broadcast({"type": "download_start", "task_id": task_id,
+                     "name": label, "kind": "album", "total": total})
+    for tr in tracks:
+        tr_label = f"{tr.get('artist',{}).get('name','?')} - {tr.get('title','?')}"
+        ACTIVE_TASKS[task_id]["current"] = tr_label
+        url = f"https://www.deezer.com/track/{tr['id']}"
+        code = await run_rip_url(url, lambda t, m: None,
+                                 config_path=config_path)
+        if code == 0:
+            ACTIVE_TASKS[task_id]["completed"] += 1
+        else:
+            ACTIVE_TASKS[task_id]["failed"] += 1
+    ACTIVE_TASKS[task_id]["status"] = "completed"
+    ACTIVE_TASKS[task_id]["current"] = ""
+    subprocess.run(["touch", MUSIC_DIR], check=False)
+    t = ACTIVE_TASKS[task_id]
+    await broadcast({"type": "download_complete", "task_id": task_id,
+                     "name": label, "completed": t["completed"],
+                     "failed": t["failed"], "total": total})
+    asyncio.get_running_loop().call_later(120, ACTIVE_TASKS.pop, task_id, None)
+    return t
+
+
+async def download_track(ws, session, track):
+    tid = track["id"]
+    title = track.get("title", "?")
+    artist = track.get("artist", {}).get("name", "?")
+    url = f"https://www.deezer.com/track/{tid}"
+    await send_msg(ws, "info", f"Downloading: {artist} - {title}")
+    code = await run_rip_url(url, lambda t, m: send_msg(ws, t, m),
+                             config_path=session["config_path"])
+    if code == 0:
+        await send_msg(ws, "success", "Download complete.")
+        await trigger_navidrome_rescan(ws)
+    else:
+        await send_msg(ws, "error", f"Download failed (exit code {code})")
+
+
+async def send_welcome(ws, session):
+    logo = [
+        "  ==============================================================",
+        "     _____ __                  ___    __                       ",
+        "    / ___// /_  ____ _____    /   |  / /____  _________  ___   ",
+        "    \\__ \\/ __ \\/ __ `/ ___/  / /| | / / ___/ / / / ___/ / _ \\  ",
+        "   ___/ / / / / /_/ (__  )  / ___ |/ / /__/ /_/ (__  ) /  __/  ",
+        "  /____/_/_/ /_/\\__,_/____/  /_/  |_/_/\\___/\\__,_/____/  \\___/  ",
+        "  ==============================================================",
+    ]
+    for line in logo:
+        await send_msg(ws, "logo", line)
+    await send_msg(ws, "logo", "")
+    await send_msg(ws, "info", f"  Logged in as {session['user']} (via {session['navidrome_host']})")
+    await send_msg(ws, "info", "   > spotify    > deezer    > search    ->    flac")
+    await send_msg(ws, "info", "")
+    await send_msg(
+        ws,
+        "info",
+        "  streamrip-web ready - paste a Spotify/Deezer URL or type a search.",
+    )
+    await send_msg(ws, "info", "  Type 'help' for commands, 'quit' to exit.")
+    await send_msg(ws, "info", "")
+
+
+# ============================================================
+# WebSocket endpoint
+# ============================================================
+_broadcaster_started = False
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    global _broadcaster_started
+    purge_expired_sessions()
+    token = ws.query_params.get("token", "")
+    session = SESSIONS.get(token)
+    await ws.accept()
+    if not session:
+        # accept puis close(4001) : le navigateur recoit un vrai code de
+        # fermeture WS (un handshake rejete en HTTP 403 donne 1006 cote
+        # client, et le front ne peut pas distinguer).
+        await ws.close(code=4001)
+        return
+    session["ts"] = time.time()
+    CONNECTED_CLIENTS.add(ws)
+    if not _broadcaster_started:
+        asyncio.create_task(progress_broadcaster())
+        _broadcaster_started = True
+    try:
+        await send_welcome(ws, session)
+        for task in ACTIVE_TASKS.values():
+            await ws.send_json({
+                "type": "download_progress",
+                "task_id": task["task_id"],
+                "name": task["name"],
+                "kind": task["kind"],
+                "completed": task["completed"],
+                "total": task["total"],
+                "failed": task["failed"],
+                "current": task["current"],
+            })
+        while True:
+            user_input = await ask(ws, f"{session['user']}@streamrip> ")
+            if not user_input:
+                continue
+            session["ts"] = time.time()
+            try:
+                await handle_input(ws, session, user_input)
+            except Exception as e:
+                await send_msg(ws, "error", f"Internal error: {e}")
+            await send_msg(ws, "info", "")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        CONNECTED_CLIENTS.discard(ws)
+
+
+# ============================================================
+# Background jobs (Android app): the server runs the rip on its own,
+# the phone only polls. A phone going to sleep never aborts a download.
+# ============================================================
+JOBS = {}
+JOB_QUEUE = None
+JOBS_FILE = os.environ.get("JOBS_FILE", "/var/lib/streamrip-web/jobs.json")
+_PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\]\s*(.*)$")
+
+
+def _save_jobs():
+    try:
+        os.makedirs(os.path.dirname(JOBS_FILE), exist_ok=True)
+        keep = sorted(JOBS.values(), key=lambda j: j["created"])[-200:]
+        tmp = JOBS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump([_public_job(j) for j in keep], f)
+        os.replace(tmp, JOBS_FILE)
+    except OSError:
+        pass
+
+
+def _load_jobs():
+    try:
+        for j in json.load(open(JOBS_FILE, encoding="utf-8")):
+            j["paused"] = False
+            if j["status"] in ("queued", "running"):
+                j["status"] = "failed"
+                j["error"] = "server restarted"
+            JOBS[j["id"]] = j
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+class JobSink:
+    """Stands in for the WebSocket: records output, answers prompts itself."""
+    noninteractive = True
+
+    def __init__(self, job):
+        self.job = job
+
+    async def send_json(self, msg):
+        job = self.job
+        while job.get("paused") and job["status"] == "running":
+            await asyncio.sleep(1)
+        mtype, text = msg.get("type", ""), (msg.get("text") or "").strip()
+        if mtype == "prompt":
+            job["_answer"] = "1" if text.startswith("Pick") else "y"
+            return
+        if not text or mtype == "download_progress":
+            return
+        job["log"].append({"t": mtype, "m": text})
+        del job["log"][:-150]
+        m = _PROGRESS_RE.match(text)
+        if m:
+            job["done"], job["total"] = int(m.group(1)) - 1, int(m.group(2))
+            job["current"] = m.group(3)
+        for prefix, kind in (("Playlist: ", "playlist"), ("Album: ", "album"),
+                             ("Track: ", "track"), ("Artist: ", "artist")):
+            if text.startswith(prefix) and not job.get("title"):
+                job["kind"] = kind
+                job["title"] = re.sub(r"\s*\(\d+ tracks\)$", "", text[len(prefix):])
+        if text.startswith("Downloading: ") and not job.get("title"):
+            job["title"] = text[len("Downloading: "):]
+        if text.startswith("Playlist created: "):
+            job["playlist"] = re.sub(r"\s*\(\d+ tracks\)$", "", text[len("Playlist created: "):])
+        if text.startswith("DONE."):
+            job["summary"] = text[len("DONE."):].strip()
+            if job["total"]:
+                job["done"] = job["total"]
+        if mtype == "error":
+            job["errors"] += 1
+        job["updated"] = time.time()
+
+    async def receive_json(self):
+        return {"type": "response", "value": self.job.pop("_answer", "y")}
+
+    async def close(self, code=1000):
+        pass
+
+
+async def _job_worker():
+    while True:
+        job_id = await JOB_QUEUE.get()
+        job = JOBS.get(job_id)
+        if not job or job["status"] != "queued":
+            continue
+        job["status"] = "running"
+        job["started"] = time.time()
+        sink = JobSink(job)
+        CURRENT_JOB.set(job)
+        task = asyncio.create_task(handle_input(
+            sink, {"config_path": job["config_path"], "user": job["user"]}, job["input"]))
+        job["_task"] = task
+        try:
+            await task
+            failed_all = job["errors"] and not job.get("summary") and not any(
+                e["t"] == "success" for e in job["log"])
+            job["status"] = "failed" if failed_all else "done"
+            if failed_all:
+                job["error"] = next((e["m"] for e in reversed(job["log"]) if e["t"] == "error"), "failed")
+        except asyncio.CancelledError:
+            job["status"] = "cancelled"
+            touch_music_dir()
+        except Exception as e:
+            job["status"] = "failed"
+            job["error"] = str(e)
+        CURRENT_JOB.set(None)
+        job.pop("_task", None)
+        job.pop("_procs", None)
+        job["paused"] = False
+        job["finished"] = time.time()
+        job["current"] = ""
+        _save_jobs()
+
+
+def touch_music_dir():
+    subprocess.run(["touch", MUSIC_DIR], check=False)
+
+
+def _public_job(j):
+    return {k: v for k, v in j.items() if k != "config_path" and not k.startswith("_")}
+
+
+def _session_from_request(request: Request):
+    purge_expired_sessions()
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else ""
+    sess = SESSIONS.get(token)
+    if not sess:
+        raise HTTPException(401, detail="session expirée")
+    sess["ts"] = time.time()
+    return sess
+
+
+class JobRequest(BaseModel):
+    input: str
+    public: bool = True
+
+
+@app.post("/api/jobs")
+async def create_job(req: JobRequest, request: Request):
+    global JOB_QUEUE
+    sess = _session_from_request(request)
+    text = (req.input or "").strip()
+    if not text or len(text) > 2000:
+        raise HTTPException(400, detail="lien ou texte vide")
+    if JOB_QUEUE is None:
+        JOB_QUEUE = asyncio.Queue()
+        asyncio.create_task(_job_worker())
+    job = {
+        "id": secrets.token_hex(6), "input": text, "user": sess["user"],
+        "config_path": sess["config_path"], "status": "queued",
+        "kind": "", "title": "", "total": 0, "done": 0, "current": "",
+        "errors": 0, "summary": "", "playlist": "", "error": "",
+        "log": [], "created": time.time(), "updated": time.time(),
+        "started": None, "finished": None,
+        "public": req.public, "paused": False,
+    }
+    JOBS[job["id"]] = job
+    await JOB_QUEUE.put(job["id"])
+    _save_jobs()
+    return _public_job(job)
+
+
+@app.get("/api/jobs")
+def list_jobs(request: Request, limit: int = 50):
+    sess = _session_from_request(request)
+    mine = [j for j in JOBS.values() if j["user"] == sess["user"]]
+    mine.sort(key=lambda j: j["created"], reverse=True)
+    return [{**_public_job(j), "log": j["log"][-3:]} for j in mine[:limit]]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str, request: Request):
+    sess = _session_from_request(request)
+    j = JOBS.get(job_id)
+    if not j or j["user"] != sess["user"]:
+        raise HTTPException(404)
+    return _public_job(j)
+
+
+def _own_job(job_id, request):
+    sess = _session_from_request(request)
+    j = JOBS.get(job_id)
+    if not j or j["user"] != sess["user"]:
+        raise HTTPException(404)
+    return j
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request):
+    j = _own_job(job_id, request)
+    if j["status"] == "queued":
+        j["status"] = "cancelled"
+        j["finished"] = time.time()
+        _save_jobs()
+    elif j["status"] == "running":
+        _signal_procs(j, signal.SIGCONT)
+        _signal_procs(j, signal.SIGTERM)
+        if j.get("_task"):
+            j["_task"].cancel()
+    return _public_job(j)
+
+
+@app.post("/api/jobs/{job_id}/pause")
+def pause_job(job_id: str, request: Request):
+    j = _own_job(job_id, request)
+    if j["status"] == "running":
+        j["paused"] = True
+        _signal_procs(j, signal.SIGSTOP)
+    return _public_job(j)
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: str, request: Request):
+    j = _own_job(job_id, request)
+    j["paused"] = False
+    _signal_procs(j, signal.SIGCONT)
+    return _public_job(j)
+
+
+@app.get("/api/storage")
+def storage(request: Request):
+    _session_from_request(request)
+    import shutil as _sh
+    du = _sh.disk_usage(MUSIC_DIR)
+    return {"free": du.free, "total": du.total}
+
+
+# ============================================================
+# HTTP routes (login Navidrome + ARL Deezer par utilisateur)
+# ============================================================
+class LoginRequest(BaseModel):
+    navidrome_url: str = ""
+    username: str
+    password: str
+    arl: str
+
+
+class VerifyRequest(BaseModel):
+    token: str
+
+
+@app.post("/api/login")
+def api_login(req: LoginRequest):
+    purge_expired_sessions()
+
+    # Empty = the server's own NAVIDROME_URL (the app sends "" unless overridden).
+    navidrome_url = (req.navidrome_url or "").strip() or NAVIDROME_URL
+    ok, err = validate_navidrome(navidrome_url, req.username, req.password)
+    if not ok:
+        raise HTTPException(401, detail=err)
+
+    if not validate_deezer_arl(req.arl):
+        raise HTTPException(
+            401,
+            detail="ARL Deezer invalide ou expirée "
+                   "(deezer.com → F12 → Application → Cookies → arl)",
+        )
+
+    token = secrets.token_urlsafe(32)
+    config_path = write_session_config(token, req.arl.strip())
+    base = navidrome_url.rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    SESSIONS[token] = {
+        "user": req.username,
+        "navidrome_url": base,
+        "navidrome_host": urllib.parse.urlparse(base).hostname or base,
+        "config_path": config_path,
+        "ts": time.time(),
+    }
+    return {"token": token, "user": req.username}
+
+
+@app.post("/api/verify")
+def api_verify(req: VerifyRequest):
+    purge_expired_sessions()
+    sess = SESSIONS.get(req.token)
+    if not sess:
+        raise HTTPException(401, detail="session expirée")
+    sess["ts"] = time.time()
+    return {"user": sess["user"]}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return FileResponse(
+        str(STATIC_DIR / "index.html"),
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/static/{file_path:path}")
+async def static_files(file_path: str):
+    full = (STATIC_DIR / file_path).resolve()
+    if not full.is_relative_to(STATIC_DIR) or not full.is_file():
+        raise HTTPException(404)
+    return FileResponse(str(full), headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+@app.on_event("startup")
+def _restore_jobs():
+    _load_jobs()
+
+
+@app.on_event("startup")
+def _cleanup_orphan_session_configs():
+    """Les sessions vivent en memoire : apres un redemarrage, les configs
+    restees dans SESSION_CONFIG_DIR (qui contiennent des ARL) sont orphelines."""
+    for f in Path(SESSION_CONFIG_DIR).glob("*.toml"):
+        f.unlink(missing_ok=True)
+    for f in Path("/tmp").glob("streamrip_urls_*.txt"):
+        f.unlink(missing_ok=True)
+
+
+@app.get("/download/rip-stream.apk")
+async def download_apk():
+    """Serves the Android APK built by scripts/build-apk.sh."""
+    apk = Path(APK_PATH)
+    if not apk.is_file():
+        raise HTTPException(404)
+    return FileResponse(str(apk), media_type="application/vnd.android.package-archive",
+                        filename="rip-stream.apk", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
