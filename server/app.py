@@ -358,6 +358,14 @@ async def get_spotify_metadata(spotify_url: str):
     return _normalize_spotify_entity(entity)
 
 
+def _embed_artists(t):
+    """Embed pages give artists either as a list or as a 'subtitle' string."""
+    names = [a.get("name", "") for a in t.get("artists") or [] if isinstance(a, dict)]
+    if not names and t.get("subtitle"):
+        names = [x.strip() for x in re.split(r",\s*", t["subtitle"].replace("\u00a0", " ")) if x.strip()]
+    return names
+
+
 def _normalize_spotify_entity(entity):
     etype = entity.get("type")
     # Spotify embed met les donnees directement dans entity (pas dans entity.track)
@@ -365,23 +373,25 @@ def _normalize_spotify_entity(entity):
         return {
             "type": "track",
             "name": entity.get("name") or entity.get("title") or "?",
-            "artists": [a.get("name", "") for a in entity.get("artists", [])],
+            "artists": _embed_artists(entity),
             "uri": entity.get("uri"),
         }
     if etype == "album":
         tracks = []
-        raw_tracks = entity.get("tracks") or []
+        raw_tracks = entity.get("tracks") or entity.get("trackList") or []
         for t in raw_tracks:
             tracks.append(
                 {
                     "name": t.get("name") or t.get("title") or "?",
-                    "artists": [a.get("name", "") for a in t.get("artists", [])],
+                    "artists": _embed_artists(t),
+                    "isrc": "",
+                    "duration": (t.get("duration") or 0) / 1000,
                 }
             )
         return {
             "type": "album",
             "name": entity.get("name") or entity.get("title") or "?",
-            "artists": [a.get("name", "") for a in entity.get("artists", [])],
+            "artists": _embed_artists(entity),
             "tracks": tracks,
         }
     if etype == "playlist":
@@ -394,7 +404,9 @@ def _normalize_spotify_entity(entity):
                 tracks.append(
                     {
                         "name": sub.get("name") or sub.get("title"),
-                        "artists": [a.get("name", "") for a in sub.get("artists", [])],
+                        "artists": _embed_artists(sub),
+                        "isrc": "",
+                        "duration": (sub.get("duration") or 0) / 1000,
                     }
                 )
         return {
@@ -497,12 +509,12 @@ def score_match(candidate, wanted_artist: str, wanted_title: str) -> float:
         s_full = SequenceMatcher(
             None, f"{da} {dt_clean}".lower(), wanted_clean.lower()
         ).ratio()
-        return 0.7 * s_title + 0.3 * s_full
+        return 0.7 * s_title + 0.3 * s_full - _version_penalty(dt, wanted_title)
     s_full = SequenceMatcher(
         None, f"{da} {dt_clean}".lower(), f"{wanted_artist} {wanted_clean}".lower()
     ).ratio()
     s_artist = SequenceMatcher(None, da.lower(), wanted_artist.lower()).ratio()
-    return 0.5 * s_full + 0.25 * s_artist + 0.25 * s_title
+    return 0.5 * s_full + 0.25 * s_artist + 0.25 * s_title - _version_penalty(dt, wanted_title)
 
 
 def find_best_match(candidates, wanted_artist: str, wanted_title: str):
@@ -986,11 +998,11 @@ FB_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.ph
 
 
 async def handle_qobuz(ws, session, url: str) -> bool:
-    m = re.search(r"qobuz\.com/(?:[a-z]{2}-[a-z]{2}/)?(album|track|artist|playlist|interpreter)/(?:[^/]+/)*?([\w]+)/?(?:\?|$)", url)
+    m = re.search(r"qobuz\.com/(?:[a-z]{2}-[a-z]{2}/)?(album|track|artist|playlists?|interpreter)/(?:[^/]+/)*?([\w]+)/?(?:\?|$)", url)
     if not m:
         return False
     kind, qid = m.groups()
-    kind = "artist" if kind == "interpreter" else kind
+    kind = {"interpreter": "artist", "playlists": "playlist"}.get(kind, kind)
     loop = asyncio.get_event_loop()
     og = await loop.run_in_executor(None, _og, f"https://open.qobuz.com/{kind}/{qid}", FB_UA)
     title = re.sub(r"\s+is on Qobuz\.com$", "", og.get("og:title", "")).strip()
@@ -1007,8 +1019,71 @@ async def handle_qobuz(ws, session, url: str) -> bool:
         await send_msg(ws, "info", f"Artist: {title}")
         await rip_artist_by_name(ws, session, title)
     else:
-        await send_msg(ws, "error", f"Qobuz playlist '{title}': Qobuz only shows its tracks to signed-in users. "
-                                    "Share it from Spotify/Deezer/Tidal or paste the track links instead.")
+        tracks = await qobuz_playlist_tracks(session, qid)
+        if tracks is None:
+            await send_msg(ws, "error", f"Qobuz playlist '{title}': Qobuz only shows playlist tracks to "
+                                        "signed-in users. Connect Qobuz (Settings → Sources) and share it again.")
+        else:
+            await send_msg(ws, "info", f"Playlist: {title} ({len(tracks)} tracks)")
+            await download_tracks_from_spotify(ws, session, tracks, playlist_name=title)
+    return True
+
+
+async def qobuz_playlist_tracks(session, pid: str):
+    """Tracks of a Qobuz playlist, read with the user's Qobuz login (None if not connected)."""
+    cfg = (session or {}).get("config_path")
+    if not cfg or not session_sources(cfg).get("qobuz"):
+        return None
+    client = None
+    try:
+        client = await _sr_client("qobuz", cfg)
+        meta = await client.get_metadata(pid, "playlist")
+        items = (meta.get("tracks") or {}).get("items") or []
+        return [{"name": t.get("title", "") + (f" ({t['version']})" if t.get("version") else ""),
+                 "artists": [(t.get("performer") or {}).get("name", "")],
+                 "isrc": t.get("isrc", "") or "", "duration": t.get("duration", 0)}
+                for t in items if t.get("title")]
+    except Exception:
+        return None
+    finally:
+        if client is not None:
+            try:
+                await client.session.close()
+            except Exception:
+                pass
+
+
+async def handle_shazam(ws, session, url: str) -> bool:
+    """Shazam song (/song/<Apple Music id>, old /track/<id>) or artist page."""
+    loop = asyncio.get_event_loop()
+    m = re.search(r"shazam\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(song|track|artist)/(?:[^/?]+/)?(\d+)", url)
+    if not m:
+        return False
+    kind, sid = m.groups()
+    og = await loop.run_in_executor(None, _og, url, FB_UA)
+    title = re.sub(r":\s*Song Lyrics.*$|\s*-\s*Shazam$", "", og.get("og:title", "")).strip()
+    if kind == "artist":
+        name = title
+        if not name:
+            r = await loop.run_in_executor(None, lambda: requests.get(
+                "https://itunes.apple.com/lookup", params={"id": sid}, timeout=15).json())
+            name = ((r.get("results") or [{}])[0]).get("artistName", "")
+        if not name:
+            return False
+        await send_msg(ws, "info", f"Artist: {name}")
+        await rip_artist_by_name(ws, session, name)
+        return True
+    apple = re.search(r"/song/(\d+)", og.get("og:url", "") or url)
+    t = await loop.run_in_executor(None, _itunes_lookup, [apple.group(1)]) if apple else []
+    if t:
+        track = _itunes_track(t[0])
+    elif " - " in title:
+        name, artist = title.rsplit(" - ", 1)
+        track = {"name": name, "artists": [artist], "isrc": ""}
+    else:
+        return False
+    await send_msg(ws, "info", f"Track: {track['name']} by {', '.join(track['artists'])}")
+    await download_tracks_from_spotify(ws, session, [track])
     return True
 
 
@@ -1098,6 +1173,12 @@ async def handle_any_url_or_text(ws, session, url: str, text: str):
     """Lien d'une plateforme qu'on ne sait pas lire : on tente le texte partage
     autour ('Check out X by Y on Amazon Music https://...')."""
     rest = URL_IN_TEXT.sub("", text).strip(" \n-–:")
+    if re.search(r"/artists?/", url):
+        a = re.match(r"^(?:check out|listen to|écoute|ecoute)\s+(.+?)(?:\s+on\s+[A-Z][\w ]+)?[.!:]*$", rest, re.I)
+        if a:
+            await send_msg(ws, "info", f"Artist: {a.group(1)}")
+            await rip_artist_by_name(ws, session, a.group(1).strip(" \"'“”"))
+            return True
     m = SHARE_TEXT_RE.match(rest) or re.match(r"(.+?)\s+(?:by|par|de)\s+(.+)$", rest)
     if rest and m:
         name, artist = m.group(1).strip(" \"'“”"), m.group(2).strip(" \"'“”")
@@ -1147,6 +1228,22 @@ async def handle_any_url(ws, session, url: str):
     info = await loop.run_in_executor(None, ytdlp_info, url)
     if not info:
         if await handle_any_url_or_text(ws, session, url, getattr(ws, "_shared_text", "") or ""):
+            return
+        # Protected uploads (SoundCloud DRM, Go+…): the page still names the song.
+        og = await loop.run_in_executor(None, _og, url)
+        title = (og.get("og:title") or "").strip()
+        if title and og.get("og:type", "").startswith("music.song"):
+            artist = og.get("twitter:audio:artist_name") or ""
+            if not artist and og.get("soundcloud:user"):
+                artist = og["soundcloud:user"].rstrip("/").split("/")[-1].replace("-", " ")
+            t = {"name": title, "artists": [artist] if artist and " - " not in title else [], "isrc": ""}
+            await send_msg(ws, "info", f"Track: {title}" + (f" by {artist}" if t["artists"] else "")
+                           + " (can't be downloaded from this page, matching it instead)")
+            await download_tracks_from_spotify(ws, session, [t])
+            return
+        if "amazon." in host and "/playlists/" in url:
+            await send_msg(ws, "error", "Amazon Music playlists can't be read without an Amazon login. "
+                                        "Share the songs or an album instead, or rebuild the playlist on Spotify/Deezer.")
             return
         await send_msg(ws, "error", "Unsupported link: no music found at this address. "
                                     "Try sharing it with its title (e.g. 'Song by Artist').")
@@ -1227,7 +1324,8 @@ async def handle_input(ws, session, user_input: str):
     elif url and "deezer.com" in url:
         await handle_deezer_url(ws, session, url)
     elif url and "shazam.com" in url:
-        await handle_text_track(ws, session, user_input)
+        if not await handle_shazam(ws, session, url):
+            await handle_text_track(ws, session, user_input)
     elif url:
         await handle_any_url(ws, session, url)
     elif user_input.lower() in ("help", "?", "h"):
@@ -1471,7 +1569,7 @@ async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -
     nb_albums = artist.get("nb_album", 0) or 0
     size_mb = nb_albums * AVG_ALBUM_TRACKS * AVG_TRACK_SEC * FLAC_MB_PER_SEC
     await send_msg(ws, "info",
-        f"Artist: {artist['name']} on Deezer ({nb_albums} albums, ~{format_size(size_mb)})")
+        f"Artist: {artist['name']} on Deezer ({nb_albums} albums, {format_size(size_mb)})")
     ans = await ask(ws, "Download all? (y/n)", ["y", "n"])
     if not ans.lower().startswith("y"):
         await send_msg(ws, "info", "Cancelled.")
@@ -1761,6 +1859,18 @@ def _split_artist_title(t: dict):
     return artist, title
 
 
+_VERSION_WORDS = re.compile(
+    r"\b(remix|rmx|mix|edit|live|extended|acoustic|instrumental|karaoke|cover|sped\s*up|slowed|"
+    r"nightcore|8d|reverb|bass\s*boosted|demo|session|version|ver\.|loop|1\s*hour|10\s*hours?)\b", re.I)
+
+
+def _version_penalty(found: str, wanted: str) -> float:
+    """Lower the score of a remix / live / sped-up... version nobody asked for."""
+    extra = {w.lower() for w in _VERSION_WORDS.findall(found or "")} - \
+            {w.lower() for w in _VERSION_WORDS.findall(wanted or "")}
+    return 0.15 if extra else 0.0
+
+
 def _yt_search(source: str, artist: str, title: str) -> list:
     """Ranked YouTube / SoundCloud results for a song: [(url, display, score), ...],
     only those above MIN_MATCH_SCORE. YouTube's "Artist - Topic" audio is preferred."""
@@ -1814,8 +1924,12 @@ async def _yt_download(ws, url: str, artist: str, title: str, album: str = ""):
     if proc.returncode != 0 or not path or not os.path.exists(path):
         for f in Path(MUSIC_DIR).glob(glob_escape(base) + ".*"):  # no half-done files
             f.unlink(missing_ok=True)
-        msg = (err.decode(errors="replace").strip().splitlines() or ["?"])[-1]
+        lines = err.decode(errors="replace").strip().splitlines()
+        msg = next((l for l in reversed(lines) if l.startswith("ERROR")), lines[-1] if lines else
+                   "no audio file was produced (protected or preview-only upload)")
         msg = re.sub(r"^ERROR:\s*(\[\w+\]\s*[\w%:-]+:\s*)?", "", msg)
+        if "DRM" in msg:
+            msg = "DRM-protected upload (label release), skipped"
         await send_msg(ws, "error", f"    can't download: {msg[:140]}")
         return None
     try:  # clean tags so Navidrome groups it properly

@@ -80,6 +80,7 @@ from a blank server to the first download.
 | Doc | What's in it |
 |---|---|
 | [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), installer questions and settings menu, Deezer ARL, Spotify keys, first rip |
+| [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist) and the test results |
 | [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; what needs a subscription; what's impossible (DRM) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |
 | [docs/ANDROID.md](docs/ANDROID.md) | Building, signing and installing the app; using it; settings and themes |
@@ -87,24 +88,50 @@ from a blank server to the first download.
 | [docs/SERVER.md](docs/SERVER.md) | Configuration variables, HTTP API, how link resolution works, every file explained |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common errors and fixes |
 
-## Supported links
+## Share anything: track, album, playlist, artist
 
-Tracks, albums, playlists and artists from:
+Share a **song, an album, a playlist or an artist** from any of these apps (or
+paste the link). Every cell below was tested with real links, see
+[docs/LINKS.md](docs/LINKS.md).
 
-| Service | Track | Album | Playlist | Artist |
+| App you share from | Track | Album | Playlist | Artist |
 |---|:-:|:-:|:-:|:-:|
-| Spotify (links, `spotify:` URIs, `spotify.link`) | ✓ | ✓ | ✓ | ✓ |
-| Deezer (incl. `deezer.page.link`) | ✓ | ✓ | ✓ | ✓ |
-| Apple Music | ✓ | ✓ | ✓ | ✓ |
-| Tidal (incl. mixes) | ✓ | ✓ | ✓ | ✓ |
-| Qobuz | ✓ | ✓ | ✓ with a Qobuz login | ✓ |
-| YouTube / YouTube Music | ✓ | ✓ | ✓ | ✓ |
-| SoundCloud | ✓ | ✓ (sets) | ✓ | ✓ |
-| Bandcamp | ✓ | ✓ | – | ✓ (discography) |
-| Last.fm | ✓ | ✓ | – | ✓ |
-| Shazam | ✓ | – | – | – |
-| Amazon Music | ✓ (from the shared text) | – | – | – |
-| Plain text `Artist - Title` | ✓ | | | |
+| Spotify (`open.spotify.com`, `intl-xx` links, `spotify:` URIs) | ✓ | ✓ | ✓ incl. Spotify's own editorial playlists | ✓ |
+| Deezer | ✓ | ✓ | ✓ | ✓ |
+| Apple Music (incl. a song inside an album link) | ✓ | ✓ | ✓ | ✓ |
+| Tidal (`tidal.com`, `listen.tidal.com`) | ✓ | ✓ | ✓ + Tidal mixes | ✓ |
+| Qobuz | ✓ | ✓ | ✓ needs Qobuz connected ¹ | ✓ |
+| YouTube / YouTube Music (`youtu.be` too) | ✓ | ✓ | ✓ | ✓ (channel) |
+| SoundCloud | ✓ ² | ✓ (sets) | ✓ (sets) | ✓ |
+| Bandcamp | ✓ | ✓ | n/a ³ | ✓ |
+| Last.fm | ✓ | ✓ | n/a ³ | ✓ |
+| Shazam (song, old `/track/` links, share text) | ✓ | n/a ³ | n/a ³ | ✓ |
+| Amazon Music (uses the shared text) | ✓ | ✓ | ✗ ⁴ | ✓ |
+| Typed text: `Artist - Title` or `Title by Artist` | ✓ | | | |
+
+What you get for each:
+
+- **Track**: that song.
+- **Album**: the whole album. When the album has a barcode (UPC), it's matched
+  exactly; otherwise by title and artist.
+- **Playlist**: every song, plus a **Navidrome playlist with the same name**.
+  Songs that can't be found are listed at the end ("missing").
+- **Artist**: the artist's **whole discography**. The name must match exactly,
+  so a namesake is never downloaded by mistake.
+
+¹ Qobuz only shows playlist contents to signed-in users: connect Qobuz in
+*Settings → Sources* (or the CLI config) and share it again.
+² A SoundCloud track that's DRM-protected (label releases) is matched by its
+title on your source instead.
+³ That service has no such page.
+⁴ Amazon only shows playlist contents to signed-in Amazon users, so they can't
+be read. Share the songs or albums instead, or the same playlist from Spotify
+or Deezer.
+
+Short links (`spotify.link`, `deezer.page.link`, `link.deezer.com`, `tidal.link`,
+`on.soundcloud.com`, `shz.am`, `amzn.to`, `lnk.to`…) are followed
+automatically, and the text apps add around a link ("Check out … on Amazon
+Music") is fine.
 
 These are the links you can **share**. The audio is downloaded from the
 **source** you choose:
