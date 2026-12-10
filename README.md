@@ -7,8 +7,26 @@ Your server finds it on the source you pick (**Deezer, Qobuz, Tidal, YouTube or
 SoundCloud**), downloads it (FLAC when the source has it) into **Navidrome**,
 builds the playlist, and your phone tells you when it's ready.
 
+<p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: home, queue, sources, dark mode"></p>
+
+## Showcase
+
+**The app**: share from any music app, pick where to download from, follow the
+job live; you get a notification when the playlist is in Navidrome.
+
+<p align="center"><img src="docs/media/flow.png" alt="Share sheet, connect screen, job details with missing tracks, Qobuz and Tidal login"></p>
+
+**Themes**: Mono, Signal, Paper, Ocean or your own colours, each in light and dark.
+
+<p align="center"><img src="docs/media/themes.png" alt="Ocean, Paper, Signal dark and Mono dark themes"></p>
+
+**The installer**: one command, asks a few questions, shows a settings menu
+you can come back to (`setup.sh --settings`).
+
 <p align="center"><img src="docs/media/installer.gif" width="720" alt="The interactive installer: questions, settings menu, install"></p>
-<p align="center"><sub>The installer (<a href="docs/media/installer.mp4">MP4 version</a>)</sub></p>
+<p align="center"><sub><a href="docs/media/installer.mp4">MP4 version</a> · more screenshots in <a href="docs/media/screenshots">docs/media/screenshots</a></sub></p>
+
+## How it works
 
 ```
 Spotify / YouTube / Apple Music / …  ──share──▶  Rip Stream app
@@ -129,7 +147,7 @@ scripts/
   build-apk.sh           builds and signs the APK
   update.sh              update after git pull
 assets/icon.svg          app icon
-docs/media/              installer demo (GIF + MP4)
+docs/media/              showcase images, screenshots, installer demo (GIF + MP4)
 ```
 
 ## Legal

@@ -3,6 +3,12 @@
 Kotlin + Jetpack Compose, Android 8.0+ (minSdk 26, target 35). No Google Play
 services, no tracking, about 1.5 MB.
 
+| Home | Queue | Sources | Dark |
+|---|---|---|---|
+| ![Home](media/screenshots/02-home.png) | ![Queue](media/screenshots/03-queue.png) | ![Sources](media/screenshots/05-sources.png) | ![Dark](media/screenshots/08-home-dark.png) |
+| **Share sheet** | **Job details** | **Ocean theme** | **Paper theme** |
+| ![Share](media/screenshots/14-share.png) | ![Details](media/screenshots/06-detail.png) | ![Ocean](media/screenshots/13-ocean-settings.png) | ![Paper](media/screenshots/12-paper-home.png) |
+
 ## Build
 
 ```sh
