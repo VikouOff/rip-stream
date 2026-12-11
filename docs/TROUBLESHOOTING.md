@@ -22,6 +22,8 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 |---|---|
 | Stays **queued** | Jobs run one at a time: another one is running (see Queue). If none is, restart the service |
 | `no match` / tracks listed as **missing** | Not found on any source that was tried (the log says which: `not found on Deezer`, `not found on YouTube`…). Under a very different title? Try `Artist - Title` by hand. With **FLAC only**, YouTube/SoundCloud are skipped: switch to *FLAC + MP3*. With *Try other sources* off, only your source is used |
+| `Deezer login expired (ARL no longer valid)` | The ARL cookie changed (logging out of deezer.com, or after a few months). Copy the new `arl` cookie (deezer.com → F12 → Application → Cookies) and log in again; server account: `sudo ./scripts/setup.sh --accounts`. Until then Deezer is skipped and the other sources are used |
+| `FLAC only: this Deezer plan (…) has no FLAC` | Free Deezer accounts only stream MP3: with *FLAC only* Deezer is skipped. Use a Premium/HiFi ARL, connect Qobuz/Tidal, or pick *FLAC + MP3* |
 | `Deezer only gave MP3 (FLAC only)` | The Deezer account isn't Premium/HiFi, so Deezer sends MP3 and FLAC only refuses it. Connect Qobuz/Tidal, use a HiFi account, or pick *FLAC + MP3* |
 | Only MP3 / low quality | Format is *MP3 only* (Settings → Sources), the Deezer account isn't Premium/HiFi, or the song came from YouTube/SoundCloud (the log says `From YouTube: …`) |
 | A song came from YouTube instead of Deezer | It wasn't found or available on your source, so another source was tried. Turn off *Try other sources* to only use your source |
@@ -32,7 +34,8 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | "already downloaded", nothing new | A file with the same `Artist - Title` is already in `MUSIC_DIR`: it's kept, never replaced. Delete it to download again (e.g. in another format) |
 | Music doesn't appear in Navidrome | Wait for the scan (every 5 min) or Navidrome → Settings → **Scan library**. Check `MUSIC_DIR` is inside Navidrome's music folder |
 | Playlist missing in Navidrome | Navidrome imports `.m3u8` files on scan; make sure **Auto-import playlists** isn't disabled (`ND_AUTOIMPORTPLAYLISTS`) |
-| Disk full | Home shows free space; `df -h` on the server |
+| `Disk full: only N MB free` | A job doesn't start with less than `MIN_FREE_MB` (300 MB) free in the music folder. Free some space (`df -h` on the server; the app's Home shows free space) |
+| `file cut short, deleted` + `Disk full` | The disk filled up during the download: the incomplete files are deleted (never left half-written in the library) and the job stops |
 
 ## Phone
 
@@ -53,6 +56,7 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | Qobuz refuses a free account | Downloads need **Studio or Sublime**; free/trial accounts only stream 30 s previews |
 | Tidal login link expired | Tap **Connect Tidal** again (links last 5 minutes) |
 | Many "no match" on YouTube | Raise the chance of a match by lowering `MIN_MATCH_SCORE` (e.g. `0.45`), or use another source |
+| `YouTube is blocking this server ("confirm you're not a bot")` | YouTube asks servers in data centers to sign in. Export `cookies.txt` from a browser logged in to YouTube (an extension like *Get cookies.txt LOCALLY*, or `yt-dlp --cookies-from-browser firefox --cookies cookies.txt`) and save it as `/etc/ripstream/youtube-cookies.txt` (Docker: `data/ripstream/youtube-cookies.txt`), or set `YTDLP_COOKIES` to its path. Until then the job skips YouTube after the first refusal and tries SoundCloud. Use a throwaway Google account: the cookies are a login |
 | SoundCloud track skipped | It's a DRM-protected label upload or a Go+ preview; try YouTube |
 | YouTube/SoundCloud fail with an ffmpeg error in the log | Install `ffmpeg`: it converts their audio to MP3 (`setup.sh` does it; NixOS: add `pkgs.ffmpeg` to the service `path`) |
 | *MP3 only* with Tidal fails | Tidal has no MP3: the FLAC is converted with `ffmpeg`, which must be installed |

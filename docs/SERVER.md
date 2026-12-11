@@ -29,6 +29,9 @@ environment. Restart after changes.
 | `QOBUZ_QUALITY` | from the streamrip config | Qobuz: 1 = MP3 320, 2 = FLAC 16/44.1, 3 = 24/96, 4 = 24/192 |
 | `DEFAULT_FORMAT` | `flac+mp3` | Format for jobs that don't name one: `flac` (FLAC only), `mp3` (MP3 320 only), `flac+mp3` (FLAC, else MP3). [SOURCES.md](SOURCES.md#format-flac-only-mp3-only-flac--mp3) |
 | `FALLBACK` | `1` | `1`: songs missing on the job's source are looked for on the user's other sources, then YouTube, SoundCloud. `0`: never |
+| `MIN_FREE_MB` | `300` | A job doesn't start with less free space (MB) in `MUSIC_DIR`. Files cut short by a full disk are deleted either way |
+| `YTDLP_COOKIES` | empty | `cookies.txt` from a browser logged in to YouTube, used by yt-dlp when the file exists (gets past YouTube's "confirm you're not a bot" on servers). [TROUBLESHOOTING.md](TROUBLESHOOTING.md#sources) |
+| `YTDLP_TIMEOUT` | `300` | Seconds one YouTube / SoundCloud song may take before it's given up (a stuck download no longer blocks the job) |
 | `DEFAULT_SOURCE` | `deezer` | Source for jobs that don't name one (`deezer`, `qobuz`, `tidal`, `youtube`, `soundcloud`). If it isn't available for a user, their first available source is used |
 | `ACCOUNTS_FILE` | `/etc/ripstream/accounts.json` | Server-wide logins written by `setup.sh --accounts` / `accounts.py` ([SOURCES.md](SOURCES.md#server-accounts)) |
 | `MIN_MATCH_SCORE` | `0.55` | How close a search result must be (0–1) to be accepted when matching a track on the source |
@@ -111,7 +114,19 @@ again automatically).
 | `GET /api/storage` | | `{"free","total"}` bytes of `MUSIC_DIR`'s disk |
 | `GET /download/rip-stream.apk` | | the APK (no auth) |
 | `GET /health` | | `{"status":"ok"}` (no auth) |
-| `GET /` and `WS /ws?token=` | | the interactive web terminal UI |
+| `GET /` and `WS /ws?token=` | | the interactive web terminal UI (commands below) |
+
+In the web terminal, besides links and searches:
+
+| Command | Does |
+|---|---|
+| `format flac` · `format mp3` · `format flac+mp3` | which files to keep, for this login |
+| `fallback on` · `fallback off` | look for missing songs on the other sources |
+| `source deezer` (`qobuz`, `tidal`, `youtube`, `soundcloud`) | where to download from |
+| `settings` | show the current choice |
+
+They last until you log out; the defaults are `DEFAULT_FORMAT`, `FALLBACK` and
+`DEFAULT_SOURCE`. Search picks (a song, an album, a whole artist) follow them too.
 
 A job:
 

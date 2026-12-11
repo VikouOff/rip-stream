@@ -34,7 +34,7 @@ async def run_rip_url(url, send, label="", config_path=None):
     CURRENT.result.append("rip " + url)
     return 0
 
-async def artist_bg(artist, config_path=None, log=None):
+async def artist_bg(artist, config_path=None, log=None, temp_config=False):
     CURRENT.result.append(f"artist discography: {artist['name']} ({artist.get('nb_album')} albums)")
     return {"completed": 1, "failed": 0}
 

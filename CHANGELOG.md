@@ -4,6 +4,43 @@ APK downloads: [Releases](https://github.com/VikouOff/rip-stream/releases).
 Install a new APK over the old one, settings are kept. If you run a server,
 update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#10-keep-it-up-to-date)).
 
+## 1.3.1: fixes found by testing every case, speed benchmark
+
+Server:
+- **Expired Deezer ARL** is now said plainly at the start of the job ("Deezer
+  login expired: get a new ARL"), Deezer is skipped and the other sources are
+  used. Before, every song just failed, and *FLAC only* wrongly said "Deezer only
+  gave MP3". A free Deezer account with *FLAC only* is skipped the same way.
+- **Full disk**: a job doesn't start with less than 300 MB free (`MIN_FREE_MB`),
+  and a file cut short by a full disk is deleted instead of being counted as
+  downloaded.
+- **YouTube's "confirm you're not a bot"** (servers in data centers): one clear
+  message, YouTube is skipped for the rest of the job instead of failing song by
+  song, and a `cookies.txt` can be given (`YTDLP_COOKIES`,
+  [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#sources)).
+- A stuck YouTube / SoundCloud download is stopped after 5 minutes
+  (`YTDLP_TIMEOUT`) instead of blocking the job, and the queue behind it.
+- The fallback no longer takes a remix / live / sped-up version nobody asked
+  for from YouTube or SoundCloud.
+- A shared YouTube or SoundCloud link is used as is when its turn comes, even
+  when another source is tried first (it used to be searched by title, and
+  titles like "Beat (FREE DOWNLOAD - …)" weren't found).
+- *Format* now applies everywhere: whole-artist downloads, web search picks and
+  Qobuz / Tidal links used to ignore *MP3 only*.
+- Every download goes to `MUSIC_DIR`, whatever folder the streamrip config
+  names.
+- Two downloads of the same login at once no longer share a temporary config
+  (the first one to finish could delete it under the other).
+- Web terminal: `format`, `fallback`, `source` and `settings` commands
+  ([SERVER.md](docs/SERVER.md#http-api)).
+
+App:
+- Queue says *Can't reach the server* when the phone is offline, instead of
+  "Nothing ripping" (downloads keep going on the server).
+
+Tests: [BENCHMARK.md](docs/BENCHMARK.md) (speed, `tests/bench.py`), playlists
+of 300 songs on Navidrome and gonic, playlist retry timing, update from 1.2.
+
 ## 1.3: missing songs come from other sources, FLAC / MP3 format
 
 - **Other sources for missing songs.** A song that isn't on your source, isn't

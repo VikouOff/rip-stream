@@ -357,8 +357,15 @@ fun QueueScreen(state: AppState) {
     val a = state.active
     val scope = rememberCoroutineScope()
     Screen {
-        Header("QUEUE", when { a == null -> "Idle"; a.paused -> "Paused"; state.lidarrMode -> "Lidarr"; else -> "Ripping" }, if (a != null) P.accent else P.muted)
-        if (a == null) {
+        val offline = state.error != null
+        Header("QUEUE", when { offline -> "offline"; a == null -> "Idle"; a.paused -> "Paused"; state.lidarrMode -> "Lidarr"; else -> "Ripping" },
+            if (a != null || offline) P.accent else P.muted)
+        if (a == null && offline) {
+            // the phone can't see the server: jobs keep running there, new shares wait for the network
+            Spacer(Modifier.height(32.dp))
+            T(if (state.lidarrMode) "Can't reach Lidarr." else "Can't reach the server.", Type.display)
+            T("Downloads keep going there.", Type.display, P.muted)
+        } else if (a == null) {
             Spacer(Modifier.height(32.dp))
             T(if (state.lidarrMode) "Nothing downloading." else "Nothing ripping.", Type.display)
             T(if (state.lidarrMode && state.jobs.any { it.status == "wanted" }) "Lidarr is searching." else "Share a link to start.", Type.display, P.muted)

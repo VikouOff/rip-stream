@@ -88,6 +88,12 @@ class Subsonic(url: String, private val user: String, private val password: Stri
         return id
     }
 
+    /** Song ids of a playlist, in order. */
+    fun playlistSongs(id: String): List<String> {
+        val a = call("getPlaylist", listOf("id" to id)).optJSONObject("playlist")?.optJSONArray("entry") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it).optString("id") }
+    }
+
     private fun findPlaylist(name: String): String? {
         val a = call("getPlaylists").optJSONObject("playlists")?.optJSONArray("playlist") ?: return null
         return (0 until a.length()).map { a.getJSONObject(it) }.lastOrNull { it.optString("name") == name }?.optString("id")

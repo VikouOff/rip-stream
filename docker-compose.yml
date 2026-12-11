@@ -34,6 +34,9 @@ services:
       DEFAULT_SOURCE: ${DEFAULT_SOURCE:-deezer}
       DEFAULT_FORMAT: ${DEFAULT_FORMAT:-flac+mp3}
       FALLBACK: ${FALLBACK:-1}
+      MIN_FREE_MB: ${MIN_FREE_MB:-300}
+      # YouTube's bot check: put a cookies.txt here (docs/TROUBLESHOOTING.md)
+      YTDLP_COOKIES: /data/youtube-cookies.txt
       MIN_MATCH_SCORE: ${MIN_MATCH_SCORE:-0.55}
     volumes:
       - ${MUSIC_ROOT:-./music}:/music

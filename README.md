@@ -89,6 +89,14 @@ from a blank server to the first download.
 your server's address at first start, or pick **Lidarr** ([docs/LIDARR.md](docs/LIDARR.md)).
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
+## Speed
+
+An album lands in your library in about **30 s in FLAC** (2 s per song) and
+**18 s in MP3**; a 100-song playlist in under 3 minutes. Measured on a 2014
+laptop CPU, details and how to run it on your server: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+![Seconds per song for each kind of share](docs/media/benchmark.svg)
+
 ## Documentation
 
 | Doc | What's in it |
@@ -102,6 +110,7 @@ What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |
 | [docs/SERVER.md](docs/SERVER.md) | Configuration variables, HTTP API, how link resolution works, every file explained |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common errors and fixes |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Speed: seconds per song for each kind of share, and how to measure your own server |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version (APKs on the [Releases page](https://github.com/VikouOff/rip-stream/releases)) |
 
 ## Share anything: track, album, playlist, artist
@@ -205,6 +214,7 @@ scripts/
 tests/
   links.tsv, links-extra.tsv      every app × link type used by the link tests → docs/LINKS.md
   linktest.py            dry run of those links through the server (downloads nothing)
+  bench.py               speed benchmark (end to end, or matching only) → docs/BENCHMARK.md
 assets/icon.svg          app icon
 docs/media/              showcase images, screenshots, installer demo (GIF + MP4)
 ```
