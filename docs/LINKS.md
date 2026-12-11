@@ -186,7 +186,7 @@ The video's own audio is never downloaded as if it were the song.
 
 | Platform | Gives the song? | Read from | Short links |
 |---|---|---|---|
-| **TikTok** | ✓ title, artist, album; says when it's an *original sound* | the post page's data (+ yt-dlp) | `vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…` |
+| **TikTok** | ✓ title, artist, album; an *original sound* that TikTok recognised as a released song (the song card under the video) gives that song; otherwise says it's an original sound | the post page's data (+ yt-dlp) | `vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…` |
 | **Instagram** Reels / posts | ✓ when the music comes from Instagram's library; *Original audio* = no song | Instagram's public post query | `instagram.com/share/…` |
 | **YouTube Shorts** | ✓ when YouTube shows a *Music* section under the Short | the watch page | `youtube.com/shorts/…?si=`, `m.youtube.com` |
 | **Facebook** Reels | ✓ for library music; *Original audio* = no song | the reel page | `facebook.com/share/r/…`, `/share/v/…`, `fb.watch` |
@@ -203,6 +203,12 @@ What you see:
   (original sound - …)`. The job ends normally (no error); the queue shows
   *No song*. "Original sound" is recognised in more than 25 languages (*son original*,
   *sonido original*, *Originalton*, *原聲*, *オリジナル楽曲*…).
+- Original sound that is really a song: many TikToks are labelled *son original*
+  (the creator's upload) while playing a released song, and TikTok shows that
+  song in a card under the video (with Spotify / Apple Music buttons). Since
+  1.4.1 that card is used: `Song from TikTok post: Josman - La Plaie`. The song's
+  title and artist come from Apple's public iTunes lookup, or Spotify's public
+  embed page, for the ids TikTok gives; no login.
 - No data: `X doesn't say which song is in this video, so there's no song to
   download`.
 - Private, deleted or blocked: `Couldn't read the song from this Instagram
@@ -223,8 +229,8 @@ says what must happen (`song:<artist - title>`, `original`, `nosong`):
 /opt/ripstream/venv/bin/python tests/linktest.py server/app.py deezer < tests/links-media.tsv
 ```
 
-**30 of 30** pass on the server: TikTok 7 (2 songs, 3 originals in Spanish,
-Chinese and English, a `vt.tiktok.com` link, share text around the link),
+**31 of 31** pass on the server: TikTok 8 (2 songs, 3 originals in Spanish,
+Chinese and English, an original sound with a song card, a `vt.tiktok.com` link, share text around the link),
 YouTube Shorts 4, Instagram 5 (2 songs, an original, a `/share/` link with a
 song and one with original audio), Facebook 5 (song, original audio, a reel
 with no music at all, `/share/r/` links with a song and with original audio),

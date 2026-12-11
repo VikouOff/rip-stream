@@ -11,7 +11,7 @@ Your server downloads it in FLAC into <b>Navidrome</b>, and your phone tells you
 <a href="https://github.com/VikouOff/rip-stream/releases/latest"><b>Download the APK</b></a> ·
 <a href="docs/SETUP.md">Set up the server</a> ·
 <a href="docs/LIDARR.md">Use it with Lidarr</a> ·
-<a href="CHANGELOG.md">What's new in 1.4</a>
+<a href="CHANGELOG.md">What's new in 1.4.1</a>
 </p>
 
 <p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: a Deezer album ripping on Home, the queue with live progress, sources in Settings, dark mode"></p>
@@ -29,9 +29,10 @@ YouTube. You choose **FLAC only**, **MP3 only** or **FLAC + MP3**.
 **Share a video, get its song.** A TikTok, an Instagram Reel, a YouTube Short or
 a Facebook Reel names the song it uses: share the video and that song is
 downloaded like any other. No audio recognition and no login: only what the
-platform itself shows next to the video. A post with an *original sound*, or an
-X / Snapchat / Reddit video that names no song, ends with a clear "no song"
-instead of an error ([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
+platform itself shows next to the video. A TikTok labelled *original sound* that
+plays a released song works too: TikTok shows that song in a card under the
+video, and Rip Stream uses it. A real original sound, or an X / Snapchat /
+Reddit video that names no song, ends with a clear "no song" instead of an error ([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
 
 <p align="center"><img src="docs/media/share-video.gif" width="300" alt="A TikTok, an Instagram Reel, a YouTube Short and a Facebook Reel shared to Rip Stream: each song lands in the queue; a TikTok original sound and an X post end with No song"><br>
 <sub>TikTok, Instagram, YouTube Shorts, Facebook, then an original sound and an X post (4× speed) · <a href="docs/media/share-video.mp4">MP4</a></sub></p>
@@ -201,8 +202,10 @@ title on your source instead.
 be read. Share the songs or albums instead, or the same playlist from Spotify
 or Deezer.
 ⁵ The song the platform attaches to the post (TikTok sound, Shorts "Music"
-section, Reel audio). A post with an *original sound* has no song: the job ends
-with "This TikTok post uses an original sound, no song to download". Snapchat,
+section, Reel audio). A TikTok *original sound* that TikTok itself matched to a
+released song (the song card under the video) gives that song; a real original
+sound has no song: the job ends with "This TikTok post uses an original sound,
+no song to download". Snapchat,
 X, Reddit and Twitch don't say which song is in a video, and Rip Stream tells
 you so. Table: [docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song).
 

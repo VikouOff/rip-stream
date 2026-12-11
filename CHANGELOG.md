@@ -4,6 +4,19 @@ APK downloads: [Releases](https://github.com/VikouOff/rip-stream/releases).
 Install a new APK over the old one, settings are kept. If you run a server,
 update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#10-keep-it-up-to-date)).
 
+## 1.4.1: TikTok "original sound" that is really a song
+
+- Many TikToks are labelled *original sound* (*son original*…) while playing a
+  released song; TikTok then shows the song in a card under the video. Rip
+  Stream now uses that card and downloads the song (e.g. a `vm.tiktok.com`
+  share → *Josman - La Plaie*) instead of saying "no song". Title and artist
+  come from Apple's public iTunes lookup, or Spotify's public embed page, for
+  the ids TikTok gives. Server and Lidarr mode.
+- Tests: the post in `tests/links-media.tsv` (31/31), trimmed page data in
+  `tests/media-fixtures` (`tiktok-songcard.html`, `itunes-lookup.json`,
+  `spotify-embed.html`) read by both test suites.
+- Server update: copy `server/media_sources.py` (`scripts/update.sh` does it).
+
 ## 1.4: share a video, get its song
 
 - **Share a TikTok, Instagram Reel, YouTube Short or Facebook Reel** to Rip

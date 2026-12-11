@@ -18,6 +18,8 @@ object MediaSources {
         val platform: String, val site: String, val kind: String,
         val found: Boolean = false, val artist: String = "", val title: String = "", val album: String = "",
         val isOriginal: Boolean = false, val via: String = "", val reason: String = "",
+        /** TikTok's song card on an "original sound" post: the song's ids ("apple", "spotify"). */
+        val card: Map<String, String> = emptyMap(),
     ) {
         /** "TikTok post" */
         val from get() = "$site $kind"
@@ -138,12 +140,67 @@ object MediaSources {
         val title = music.optString("title").trim()
         if (title.isEmpty()) return result("tiktok", via = "TikTok page")
         val artist = music.optString("authorName")
-        if (music.optBoolean("original") || isOriginal(title)) return result("tiktok", title = title, artist = artist, original = true, via = "TikTok page")
+        if (music.optBoolean("original") || isOriginal(title))
+            return result("tiktok", title = title, artist = artist, original = true, via = "TikTok page").copy(card = songCard(music))
         return song("tiktok", title, artist, music.optString("album"), "TikTok page")
     }
 
-    /** TikTok now and then serves a page without the post data: one retry. */
+    /** The song card TikTok shows under a post whose "original sound" is really a released
+     *  song (music.tt2dsp: its ids on Apple Music = platform 1 and Spotify = 3). */
+    fun songCard(music: JSONObject): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        val infos = music.optJSONObject("tt2dsp")?.optJSONArray("tt_to_dsp_song_infos") ?: return out
+        for (i in 0 until infos.length()) {
+            val o = infos.optJSONObject(i) ?: continue
+            val id = o.opt("SongId")?.toString()?.trim().orEmpty()
+            val key = when (o.optInt("Platform")) { 1 -> "apple"; 3 -> "spotify"; else -> null }
+            if (id.isNotEmpty() && key != null && key !in out) out[key] = id
+        }
+        return out
+    }
+
+    /** iTunes lookup (public, no key) -> (title, artist, album). */
+    fun parseItunes(data: JSONObject): Triple<String, String, String>? {
+        val rs = data.optJSONArray("results") ?: return null
+        for (i in 0 until rs.length()) {
+            val r = rs.optJSONObject(i) ?: continue
+            val t = r.optString("trackName"); val a = r.optString("artistName")
+            if (t.isNotBlank() && a.isNotBlank()) return Triple(t, a, r.optString("collectionName"))
+        }
+        return null
+    }
+
+    /** open.spotify.com/embed/track/<id> page data -> (title, artists, ""). */
+    fun parseSpotifyEmbed(page: String): Triple<String, String, String>? {
+        val raw = Regex("<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOption.DOT_MATCHES_ALL)
+            .find(page)?.groupValues?.get(1) ?: return null
+        val ent = runCatching {
+            JSONObject(raw).getJSONObject("props").getJSONObject("pageProps").getJSONObject("state")
+                .getJSONObject("data").getJSONObject("entity")
+        }.getOrNull() ?: return null
+        val title = ent.optString("name").ifBlank { ent.optString("title") }.trim()
+        val arts = ent.optJSONArray("artists") ?: JSONArray()
+        val artists = (0 until arts.length()).mapNotNull { arts.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }.joinToString(", ")
+        return if (title.isNotEmpty() && artists.isNotEmpty()) Triple(title, artists, "") else null
+    }
+
+    /** Title and artist for a song card: Apple's iTunes lookup, then Spotify's embed page. */
+    private fun fromSongCard(card: Map<String, String>): Result? {
+        card["apple"]?.let { id ->
+            runCatching { parseItunes(JSONObject(Net.request("https://itunes.apple.com/lookup?id=$id&entity=song").second)) }.getOrNull()
+                ?.let { (t, a, al) -> return song("tiktok", t, a, al, "TikTok song card") }
+        }
+        card["spotify"]?.let { id ->
+            runCatching { parseSpotifyEmbed(page("https://open.spotify.com/embed/track/$id").second) }.getOrNull()
+                ?.let { (t, a, al) -> return song("tiktok", t, a, al, "TikTok song card") }
+        }
+        return null
+    }
+
+    /** TikTok now and then serves a page without the post data: one retry. An "original
+     *  sound" that TikTok itself recognised as a released song gets that song. */
     private fun tiktok(url: String) = (1..2).firstNotNullOfOrNull { runCatching { parseTiktok(page(url).second) }.getOrNull() }
+        ?.let { r -> if (!r.found && r.card.isNotEmpty()) fromSongCard(r.card) ?: r else r }
 
     // ------------------------------------------------------------------ YouTube Shorts
     private fun walk(o: Any?, key: String, out: MutableList<Any> = mutableListOf()): List<Any> {

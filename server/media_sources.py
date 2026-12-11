@@ -200,8 +200,63 @@ def parse_tiktok(page: str):
         return _result("tiktok", via="TikTok page")
     artist = (music.get("authorName") or "").strip()
     if music.get("original") or is_original(title):
-        return _result("tiktok", is_original=True, title=title, artist=artist, via="TikTok page")
+        return _result("tiktok", is_original=True, title=title, artist=artist, via="TikTok page",
+                       card=song_card(music))
     return _song("tiktok", title, artist, music.get("album") or "", via="TikTok page")
+
+
+def song_card(music: dict) -> dict:
+    """The song card TikTok shows under a post whose sound is an "original sound" that
+    is really a released song (music.tt2dsp: the song's ids on Apple Music and Spotify).
+    Platform 1 = Apple Music, 3 = Spotify."""
+    out = {}
+    infos = ((music or {}).get("tt2dsp") or {}).get("tt_to_dsp_song_infos") or []
+    for i in infos if isinstance(infos, list) else []:
+        sid = str((i or {}).get("SongId") or "").strip()
+        key = {1: "apple", 3: "spotify"}.get((i or {}).get("Platform"))
+        if sid and key and key not in out:
+            out[key] = sid
+    return out
+
+
+def parse_itunes(data) -> tuple | None:
+    """iTunes lookup (public, no key): {"results": [{"trackName", "artistName", …}]}."""
+    for r in (data or {}).get("results") or []:
+        if r.get("trackName") and r.get("artistName"):
+            return r["trackName"], r["artistName"], r.get("collectionName") or ""
+    return None
+
+
+def parse_spotify_embed(page: str) -> tuple | None:
+    """open.spotify.com/embed/track/<id>: the page data has the title and the artists."""
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page or "", re.S)
+    if not m:
+        return None
+    try:
+        ent = json.loads(m.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+    except Exception:
+        return None
+    title = (ent.get("name") or ent.get("title") or "").strip()
+    artists = ", ".join(a.get("name", "") for a in ent.get("artists") or [] if a.get("name"))
+    return (title, artists, "") if title and artists else None
+
+
+def from_song_card(card: dict):
+    """Title and artist for a song card: Apple's iTunes lookup, then Spotify's embed page."""
+    if card.get("apple"):
+        r = _get(f"https://itunes.apple.com/lookup?id={card['apple']}&entity=song")
+        try:
+            got = parse_itunes(r.json()) if r is not None and r.status_code == 200 else None
+        except Exception:
+            got = None
+        if got:
+            return _song("tiktok", *got, via="TikTok song card")
+    if card.get("spotify"):
+        r = _get(f"https://open.spotify.com/embed/track/{card['spotify']}")
+        got = parse_spotify_embed(r.text) if r is not None and r.status_code == 200 else None
+        if got:
+            return _song("tiktok", *got, via="TikTok song card")
+    return None
 
 
 def tiktok(url: str):
@@ -209,6 +264,9 @@ def tiktok(url: str):
         r = _get(url, allow_redirects=True)
         res = parse_tiktok(r.text) if r is not None and r.status_code == 200 else None
         if res is not None:
+            # "original sound" that TikTok itself recognised as a released song
+            if not res["found"] and res.get("card"):
+                return from_song_card(res["card"]) or res
             return res
     return None
 

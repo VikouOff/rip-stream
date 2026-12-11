@@ -45,6 +45,14 @@ class MediaSourcesTest {
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
+    @Test fun songCard() {
+        val card = MediaSources.parseTiktok(File(fix, "tiktok-songcard.html").readText())!!.card
+        assertEquals(mapOf("apple" to "1562168036", "spotify" to "7G3RTfztBkLI3BPq3PZsty"), card)
+        assertTrue(MediaSources.parseTiktok(File(fix, "tiktok-original.html").readText())!!.card.isEmpty())
+        assertEquals(Triple("La Plaie", "Josman", "J.O.\$"), MediaSources.parseItunes(JSONObject(File(fix, "itunes-lookup.json").readText())))
+        assertEquals(Triple("La Plaie", "Josman", ""), MediaSources.parseSpotifyEmbed(File(fix, "spotify-embed.html").readText()))
+    }
+
     @Test fun platforms() {
         val cases = mapOf(
             "https://www.tiktok.com/@a/video/123" to "tiktok", "https://vm.tiktok.com/ZMabc/" to "tiktok",

@@ -1,6 +1,7 @@
 # fixture	parser	video id	expected (song:<artist> - <title> | original:<title> | nosong)
 tiktok-song.html	tiktok		song:Sabrina Carpenter - Espresso
 tiktok-original.html	tiktok		original:原聲 - 王宣
+tiktok-songcard.html	tiktok		original:son original
 youtube-song.html	youtube		song:Rema - Calm Down
 youtube-nosong.html	youtube		nosong
 instagram-song.json	instagram		song:ADÉLA - Nicole Kidman

@@ -54,6 +54,17 @@ for url, platform in [
 ]:
     check(M.platform_of(url) == platform, f"platform_of({url}) == {platform}")
 
+# "original sound" with TikTok's song card: ids of the real song on Apple Music / Spotify
+raw = open(os.path.join(FIX, "tiktok-songcard.html"), encoding="utf-8").read()
+check(M.parse_tiktok(raw).get("card") == {"apple": "1562168036", "spotify": "7G3RTfztBkLI3BPq3PZsty"},
+      "tiktok-songcard.html: song card ids")
+check(not M.parse_tiktok(open(os.path.join(FIX, "tiktok-original.html"), encoding="utf-8").read()).get("card"),
+      "tiktok-original.html: no song card")
+check(M.parse_itunes(json.load(open(os.path.join(FIX, "itunes-lookup.json"), encoding="utf-8")))
+      == ("La Plaie", "Josman", "J.O.$"), "itunes-lookup.json: Josman - La Plaie")
+check(M.parse_spotify_embed(open(os.path.join(FIX, "spotify-embed.html"), encoding="utf-8").read())
+      == ("La Plaie", "Josman", ""), "spotify-embed.html: Josman - La Plaie")
+
 check(M.instagram_pk("Ddx35bfJUz1") == 3995220183536192757, "instagram_pk(Ddx35bfJUz1)")
 print(f"\n{'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
