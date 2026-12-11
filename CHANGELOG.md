@@ -27,6 +27,13 @@ update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#
   link per platform, 30/30), saved platform data in `tests/media-fixtures` read
   by both the server and the app tests. Platform table:
   [docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song).
+- **New layout** (same themes): the link box sits at the bottom of Home, within
+  thumb reach, with the source chips and the clipboard suggestion above it;
+  the running job shows big on Home; each job says what it is in a sentence
+  (*Track from TikTok*, *Playlist from Spotify, 3 not found*); the Queue is
+  grouped in *Up next* and *Done*; Settings starts with your sources and has
+  clear sections. The tab bar hides while typing.
+- A video site that hangs is given up after 40 s instead of 90.
 - Server update: copy the new `server/media_sources.py` too (`scripts/update.sh`
   and Docker do it). No new Python dependency.
 

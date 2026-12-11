@@ -15,13 +15,16 @@ song is downloaded like any other. No audio recognition: only what the platform
 itself says, and an "original sound" is never downloaded as a song
 ([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
 
+<p align="center"><img src="docs/media/share-video.gif" width="300" alt="A TikTok, an Instagram Reel, a YouTube Short and a Facebook Reel shared to Rip Stream: each song lands in the queue; a TikTok original sound and an X post end with No song"><br>
+<sub>TikTok, Instagram, YouTube Shorts, Facebook, then an original sound and an X post (4× speed). <a href="docs/media/share-video.mp4">MP4</a></sub></p>
+
 **Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen,
 paste your Lidarr address and API key: no Rip Stream server needed. Shared
 links are added to Lidarr, which downloads them, and shared playlists are rebuilt on
 your Navidrome. Guide: [docs/LIDARR.md](docs/LIDARR.md).
 APK: [Releases](https://github.com/VikouOff/rip-stream/releases/latest).
 
-<p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: home, queue, sources, dark mode"></p>
+<p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: home, queue, sources, dark mode"><br><sub>Screens from 1.3; 1.4 has a new layout, see the video above.</sub></p>
 
 ## Showcase
 

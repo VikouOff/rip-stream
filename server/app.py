@@ -1352,7 +1352,7 @@ def _media_ytdlp(url: str):
     artist / album fields are used, never the video title or its audio."""
     try:
         out = subprocess.run(_ytdlp_cmd("-J", "--no-warnings", "--skip-download", url),
-                             capture_output=True, text=True, timeout=90)
+                             capture_output=True, text=True, timeout=40)
         return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
     except Exception:
         return None

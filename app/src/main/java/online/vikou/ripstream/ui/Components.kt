@@ -64,6 +64,11 @@ fun Dot(color: Color = P.accent, size: Dp = 7.dp) =
 fun SectionLabel(text: String, modifier: Modifier = Modifier) =
     T(text, Type.label, P.muted, modifier.padding(top = 26.dp, bottom = 8.dp))
 
+/** A group of settings: a heading in the title face, with room above it to separate groups. */
+@Composable
+fun SectionHeading(text: String, modifier: Modifier = Modifier) =
+    T(text, Type.title.copy(fontSize = 19.sp), P.fg, modifier.padding(top = 40.dp, bottom = 4.dp))
+
 @Composable
 fun Card(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable () -> Unit) {
     Box(

@@ -98,11 +98,12 @@ session, the app logs in again by itself.
   song, shows *No song* and the reason when you tap it
   ([LINKS.md](LINKS.md#videos-share-a-video-get-its-song)). With *Rip automatically* on, it's queued at once
   ("Added to Rip Stream"); otherwise the app opens with the link filled in.
-- **Home**: paste a link (or tap the clipboard suggestion) or type
-  `Artist - Title`, pick the **source** chip (Deezer, Qobuz, Tidal, YouTube,
-  SoundCloud), then **Rip**. Shows recent jobs and free space on the server.
-- **Queue**: the running job with progress, live log, **Pause / Resume** and
-  **Cancel**; history below. Tap a finished job to see details and the list of
+- **Home**: the box at the bottom, above the tabs: paste a link (or tap the
+  clipboard suggestion above it) or type `Artist - Title`, pick the **source**
+  chip (Deezer, Qobuz, Tidal, YouTube, SoundCloud), then **Rip**. Above: the
+  running job's progress, recent jobs and free space on the server.
+- **Queue**: the running job with progress, **Pause / Resume** and **Cancel**,
+  live log; then *Up next* and *Done*. Tap a finished job to see details and the list of
   **missing tracks** (found on no source; with *Try other sources* on, the log
   says which source each song came from, e.g. `From Deezer: 3 · YouTube: 2`).
 - **Notifications**: progress with Pause/Cancel buttons while it runs; then

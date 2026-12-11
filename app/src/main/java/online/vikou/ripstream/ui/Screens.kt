@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,11 +85,15 @@ fun Root(state: AppState) {
                         Tab.Settings -> SettingsScreen(state)
                     }
                 }
-                Divider()
-                Row(Modifier.fillMaxWidth().background(P.bg).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 6.dp)) {
-                    TabItem(Icon.Home, "Home", state.tab == Tab.Home) { state.tab = Tab.Home }
-                    TabItem(Icon.Queue, "Queue", state.tab == Tab.Queue) { state.tab = Tab.Queue }
-                    TabItem(Icon.Settings, "Settings", state.tab == Tab.Settings) { state.tab = Tab.Settings }
+                // While typing, the keyboard takes the tab bar's place (Home's link dock sits on it).
+                val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                if (!typing) {
+                    Divider()
+                    Row(Modifier.fillMaxWidth().background(P.bg).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 6.dp)) {
+                        TabItem(Icon.Home, "Home", state.tab == Tab.Home) { state.tab = Tab.Home }
+                        TabItem(Icon.Queue, "Queue", state.tab == Tab.Queue) { state.tab = Tab.Queue }
+                        TabItem(Icon.Settings, "Settings", state.tab == Tab.Settings) { state.tab = Tab.Settings }
+                    }
                 }
             }
         }
@@ -133,8 +139,8 @@ fun ConnectScreen(state: AppState) {
         Screen {
             Header("RIP STREAM", null)
             Spacer(Modifier.height(24.dp))
-            T("Connect", Type.display)
-            T(if (mode == "lidarr") "your Lidarr." else "your server.", Type.display, P.muted)
+            T("Connect", Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp))
+            T(if (mode == "lidarr") "your Lidarr." else "your server.", Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp), P.muted)
             Spacer(Modifier.height(20.dp))
             Segmented(listOf("ripstream" to "Rip Stream server", "lidarr" to "Lidarr"), mode) { mode = it; err = null }
             Spacer(Modifier.height(14.dp))
@@ -246,115 +252,177 @@ fun HomeScreen(state: AppState) {
         val c = clipboard.getText()?.text?.trim()
         clip = c?.takeIf { it.contains("http") && state.jobs.none { j -> j.input == it } }
     }
+    val a = state.active
 
-    Screen {
-        Header("RIP STREAM", if (state.error == null) "online" else "offline", if (state.error == null) P.fg else P.accent)
-        Spacer(Modifier.height(32.dp))
-        T(if (state.lidarrMode) "Share a link." else "Paste a link.", Type.display)
-        T(if (state.lidarrMode) "Lidarr gets it." else "Get the FLAC.", Type.display, P.muted)
-        Spacer(Modifier.height(26.dp))
-
-        Row(
-            Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp)).background(P.surface)
-                .border(1.dp, P.line, RoundedCornerShape(18.dp)).padding(start = 18.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    // Two parts: what's happening (scrolls) and the dock where links go in (fixed, rides the keyboard).
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp).padding(top = 20.dp, bottom = 16.dp),
         ) {
-            Box(Modifier.weight(1f)) {
-                if (input.isEmpty()) T("Any music link, or Artist - Title", Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), P.muted, maxLines = 1)
-                BasicTextField(
-                    input, { input = it }, singleLine = true,
-                    textStyle = Type.body.copy(color = P.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
-                    cursorBrush = SolidColor(P.accent),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Link to rip" },
+            Header("RIP STREAM", if (state.error == null) "online" else "offline", if (state.error == null) P.fg else P.accent)
+            if (a != null) {
+                Spacer(Modifier.height(20.dp))
+                LivePanel(a, state.lidarrMode, Modifier.clickable(role = Role.Button) { state.tab = Tab.Queue })
+            } else {
+                Spacer(Modifier.height(28.dp))
+                T(if (state.lidarrMode) "Share a link." else "Paste a link.", Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp))
+                T(if (state.lidarrMode) "Lidarr gets it." else "Get the FLAC.", Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp), P.muted)
+            }
+
+            val recent = state.jobs.filter { it.id != a?.id }.take(6)
+            if (recent.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 2.dp), verticalAlignment = Alignment.Bottom) {
+                    T("Recent", Type.title.copy(fontSize = 17.sp), modifier = Modifier.weight(1f))
+                    T("See all", Type.small, P.muted, Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { state.tab = Tab.Queue }.padding(horizontal = 6.dp, vertical = 4.dp))
+                }
+                recent.forEachIndexed { i, j ->
+                    JobRow(j)
+                    if (i < recent.size - 1) Divider()
+                }
+            } else if (a == null) {
+                T(
+                    if (state.lidarrMode) "In any music or video app, tap Share, then Rip Stream. It's added to Lidarr and you're told when it's in your library."
+                    else "In any music or video app, tap Share, then Rip Stream. It rips in the background and tells you when it's done.",
+                    Type.small, P.muted, Modifier.padding(top = 20.dp).fillMaxWidth(0.9f),
                 )
             }
-            IconButton(Icon.Paste, "Paste", { clipboard.getText()?.text?.let { input = it } }, background = P.bg)
-        }
-        Spacer(Modifier.height(14.dp))
-        if (state.lidarrMode) {
-            T("Artists and albums are added to Lidarr; a song or playlist adds the albums it's on.",
-                Type.small.copy(fontSize = 12.sp), P.muted)
-        } else SourcePicker(state, state.ripSource) { id ->
-            if (state.available(id)) state.ripSource = id
-            else { state.sourceMessage = "Connect ${Source.name(id)} first"; state.tab = Tab.Settings }
-        }
-        if (input.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            PillButton(if (state.lidarrMode) "Add to Lidarr" else "Rip it", { state.rip(input); input = "" })
+
+            state.freeBytes?.let { free ->
+                Spacer(Modifier.height(28.dp))
+                T("${free / 1_073_741_824} GB free on ${if (state.lidarrMode) "Lidarr's disk" else "the server"}",
+                    Type.small.copy(fontSize = 12.sp), P.muted)
+            }
         }
 
-        val c = clip
-        if (c != null && input.isBlank()) {
-            Spacer(Modifier.height(14.dp))
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(P.fg).padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    T("In your clipboard", Type.small.copy(fontSize = 12.sp), P.bg.copy(alpha = 0.6f), Modifier.weight(1f))
-                    T((platformOf(c) ?: "").uppercase(), Type.dots.copy(fontSize = 13.sp), P.bg.copy(alpha = 0.6f))
-                }
-                Spacer(Modifier.height(12.dp))
-                T(c, Type.body, P.bg, maxLines = 2)
-                Spacer(Modifier.height(16.dp))
+        // ---- the dock
+        Divider()
+        Column(Modifier.fillMaxWidth().background(P.bg).padding(horizontal = 24.dp).padding(top = 12.dp, bottom = 12.dp)) {
+            val c = clip
+            if (c != null && input.isBlank()) {
                 Row(
-                    Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(P.bg)
-                        .clickable(role = Role.Button) { state.rip(c); clip = null },
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-                ) { Dot(); Spacer(Modifier.width(10.dp)); T(if (state.lidarrMode) "Add to Lidarr" else "Rip it", Type.body, P.fg) }
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(16.dp)).background(P.fg)
+                        .clickable(role = Role.Button) { state.rip(c); clip = null }
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        T("Copied ${platformOf(c)?.let { "from $it" } ?: "link"}", Type.small.copy(fontSize = 12.sp), P.bg.copy(alpha = 0.6f))
+                        T(c.substringAfter("://"), Type.body.copy(fontSize = 14.sp), P.bg, maxLines = 1)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Row(Modifier.height(36.dp).clip(CircleShape).background(P.bg).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Dot(size = 6.dp); Spacer(Modifier.width(8.dp))
+                        T(if (state.lidarrMode) "Add" else "Rip it", Type.body.copy(fontSize = 14.sp))
+                    }
+                }
             }
-        }
-
-        if (state.jobs.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 4.dp)) {
-                T("Recent", Type.label, P.muted, Modifier.weight(1f))
-                T("Queue", Type.label, P.muted, Modifier.clickable { state.tab = Tab.Queue })
+            if (!state.lidarrMode) {
+                SourcePicker(state, state.ripSource, showQuality = false) { id ->
+                    if (state.available(id)) state.ripSource = id
+                    else { state.sourceMessage = "Connect ${Source.name(id)} first"; state.tab = Tab.Settings }
+                }
+                Spacer(Modifier.height(10.dp))
             }
-            state.jobs.take(6).forEachIndexed { i, j ->
-                JobRow(j)
-                if (i < minOf(5, state.jobs.size - 1)) Divider()
-            }
-        } else {
-            T(
-                if (state.lidarrMode) "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It's added to Lidarr and you're told when it's in your library."
-                else "Tip: in Spotify, YouTube or any music app, tap Share, then Rip Stream. It rips in the background and tells you when it's done.",
-                Type.small, P.muted, Modifier.padding(top = 30.dp),
-            )
-        }
-
-        state.freeBytes?.let { free ->
-            Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth()) {
-                T(if (state.lidarrMode) "Lidarr storage" else "Server storage", Type.small, P.muted, Modifier.weight(1f))
-                T("${free / 1_073_741_824} GB free", Type.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp)).background(P.surface)
+                    .border(1.dp, P.line, RoundedCornerShape(18.dp)).padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (input.isEmpty()) T(if (state.lidarrMode) "Link, or Artist - Title" else "Any link, or Artist - Title",
+                        Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), P.muted, maxLines = 1)
+                    BasicTextField(
+                        input, { input = it }, singleLine = true,
+                        textStyle = Type.body.copy(color = P.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
+                        cursorBrush = SolidColor(P.accent),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Link to rip" },
+                    )
+                }
+                if (input.isBlank()) IconButton(Icon.Paste, "Paste", { clipboard.getText()?.text?.let { input = it } })
+                else Row(
+                    Modifier.height(44.dp).clip(RoundedCornerShape(14.dp)).background(P.fg)
+                        .clickable(role = Role.Button) { state.rip(input); input = "" }.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Dot(size = 6.dp); Spacer(Modifier.width(8.dp))
+                    T(if (state.lidarrMode) "Add" else "Rip", Type.body.copy(fontSize = 14.sp), P.bg)
+                }
             }
         }
     }
 }
 
+/** The running job, as on the Queue screen but compact: percentage, title, one dot per track. */
+@Composable
+private fun LivePanel(a: Job, lidarr: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            T(if (a.total > 0) "${(a.progress * 100).toInt()}%" else "…", Type.bigDots.copy(fontSize = 64.sp, lineHeight = 58.sp), modifier = Modifier.weight(1f))
+            T(when { a.paused -> "Paused"; a.status == "queued" -> "Waiting"; lidarr -> "Downloading"; else -> "Ripping" },
+                Type.small, if (a.paused) P.accent else P.muted, Modifier.padding(bottom = 6.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        T(titleOf(a), Type.title, maxLines = 2)
+        T(describe(a), Type.small, P.muted, Modifier.padding(top = 2.dp), maxLines = 1)
+        if (a.total > 1) { Spacer(Modifier.height(14.dp)); DotGrid(total = a.total, done = a.done, failed = 0) }
+    }
+}
+
+/** The job's name; before the server knows it, "TikTok link" rather than a raw URL. */
+private fun titleOf(j: Job): String = j.title.ifBlank {
+    if (j.input.trim().startsWith("http")) platformOf(j.input)?.takeIf { it != "Link" }?.let { "$it link" } ?: "Link"
+    else j.input.take(80)
+}
+
+/** "Playlist from Spotify, 3 not found": the row's second line, said as a sentence. */
+private fun describe(j: Job): String {
+    val from = j.site.ifBlank { null } ?: platformOf(j.input)?.takeIf { it != "Link" }
+    if (j.kind == "video") return listOfNotNull(from?.let { "Video from $it" } ?: "Video", if (j.status == "done") "no song in it" else null).joinToString(", ")
+    val what = j.kind.ifBlank { null }?.replaceFirstChar { it.uppercase() }
+    val head = when {
+        what != null && from != null -> "$what from $from"
+        what != null -> what
+        from != null -> "From $from"
+        else -> "Link"
+    }
+    val state = when {
+        j.paused -> "paused"; j.status == "queued" -> "waiting"
+        j.status == "running" -> if (j.source == "lidarr") "downloading" else "ripping"
+        j.status == "wanted" -> "wanted in Lidarr"
+        j.status == "failed" -> "failed"; j.status == "cancelled" -> "cancelled"
+        j.missing.isNotEmpty() -> "${j.missing.size} not found"
+        else -> null
+    }
+    return listOfNotNull(head, state).joinToString(", ")
+}
+
 @Composable
 private fun JobRow(j: Job) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val noSong = j.kind == "video" && j.status == "done"
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        // status in the margin: ink = in your library, accent = needs a look, hollow = not there yet
+        Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
+            when {
+                j.status == "failed" || (j.status == "done" && j.missing.isNotEmpty()) -> Dot(P.accent, 8.dp)
+                j.status == "done" && !noSong -> Dot(P.fg, 8.dp)
+                else -> Box(Modifier.size(8.dp).clip(CircleShape).border(1.5.dp, P.muted, CircleShape))
+            }
+        }
         Column(Modifier.weight(1f)) {
-            T(j.label, Type.body, maxLines = 1)
-            val sub = listOfNotNull(
-                j.site.ifBlank { null }?.let { "From $it" } ?: platformOf(j.input),
-                j.kind.ifBlank { null }?.takeIf { j.site.isBlank() || it != "video" }?.replaceFirstChar { it.uppercase() },
-                when { j.paused -> "Paused"; j.status == "queued" -> "Waiting"
-                    j.status == "running" -> if (j.source == "lidarr") "Downloading" else "Ripping"
-                    j.status == "wanted" -> "Wanted in Lidarr"
-                    j.status == "failed" -> "Failed"; j.status == "cancelled" -> "Cancelled"
-                    j.missing.isNotEmpty() -> "${j.missing.size} not found"
-                    j.kind == "video" && j.status == "done" -> "No song"; else -> null },
-            ).joinToString(" · ")
-            T(sub, Type.small.copy(fontSize = 12.5.sp), P.muted, maxLines = 1)
+            T(titleOf(j), Type.body, maxLines = 1)
+            T(describe(j), Type.small.copy(fontSize = 12.5.sp), if (j.status == "failed") P.accent else P.muted, maxLines = 1)
         }
         Spacer(Modifier.width(12.dp))
-        when {
-            j.status == "failed" -> Dot(P.accent, 8.dp)
-            j.status == "cancelled" -> T("—", Type.dots.copy(fontSize = 16.sp), P.muted)
-            j.kind == "video" && j.status == "done" -> T("—", Type.dots.copy(fontSize = 16.sp), P.muted)
-            j.total > 0 -> T("${j.done}/${j.total}", Type.dots.copy(fontSize = 16.sp, letterSpacing = 0.sp))
-            j.status == "done" -> T("OK", Type.dots.copy(fontSize = 16.sp))
-            else -> Dot(P.muted, 8.dp)
+        val counter = when {
+            j.status == "cancelled" || noSong -> "—"
+            j.total > 0 -> "${j.done}/${j.total}"
+            j.status == "done" -> "OK"
+            else -> ""
         }
+        if (counter.isNotEmpty()) T(counter, Type.dots.copy(fontSize = 16.sp, letterSpacing = 0.sp), if (counter == "—") P.muted else P.fg)
     }
 }
 
@@ -365,35 +433,45 @@ fun QueueScreen(state: AppState) {
     val scope = rememberCoroutineScope()
     Screen {
         val offline = state.error != null
-        Header("QUEUE", when { offline -> "offline"; a == null -> "Idle"; a.paused -> "Paused"; state.lidarrMode -> "Lidarr"; else -> "Ripping" },
+        Header("QUEUE", when { offline -> "offline"; a == null -> "idle"; a.paused -> "paused"; state.lidarrMode -> "Lidarr"; else -> "ripping" },
             if (a != null || offline) P.accent else P.muted)
-        if (a == null && offline) {
-            // the phone can't see the server: jobs keep running there, new shares wait for the network
-            Spacer(Modifier.height(32.dp))
-            T(if (state.lidarrMode) "Can't reach Lidarr." else "Can't reach the server.", Type.display)
-            T("Downloads keep going there.", Type.display, P.muted)
-        } else if (a == null) {
-            Spacer(Modifier.height(32.dp))
-            T(if (state.lidarrMode) "Nothing downloading." else "Nothing ripping.", Type.display)
-            T(if (state.lidarrMode && state.jobs.any { it.status == "wanted" }) "Lidarr is searching." else "Share a link to start.", Type.display, P.muted)
+        if (a == null) {
+            Spacer(Modifier.height(28.dp))
+            val (one, two) = when {
+                offline -> (if (state.lidarrMode) "Can't reach Lidarr." else "Can't reach the server.") to "Downloads keep going there."
+                state.lidarrMode -> "Nothing downloading." to (if (state.jobs.any { it.status == "wanted" }) "Lidarr is searching." else "Share a link to start.")
+                else -> "Nothing ripping." to "Share a link to start."
+            }
+            T(one, Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp))
+            T(two, Type.display.copy(fontSize = 32.sp, lineHeight = 34.sp), P.muted)
         } else {
-            Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                val pct = if (a.total > 0) "${(a.progress * 100).toInt()}%" else "…"
-                T(pct, Type.bigDots, modifier = Modifier.weight(1f))
-                if (a.total > 0) T("${a.done} of ${a.total}", Type.small, P.muted)
-            }
-            Spacer(Modifier.height(22.dp))
-            T(a.label, Type.title, maxLines = 2)
-            T(if (a.status == "queued") "Waiting for the queue" else a.current.ifBlank { "Working" }.let { "Now: $it" }, Type.small, P.muted, Modifier.padding(top = 4.dp), maxLines = 1)
-            if (a.total > 0) {
-                Spacer(Modifier.height(18.dp))
-                DotGrid(total = a.total, done = a.done, failed = 0)
-            }
             Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                T(if (a.total > 0) "${(a.progress * 100).toInt()}%" else "…", Type.bigDots, modifier = Modifier.weight(1f))
+                if (a.total > 0) T("${a.done} of ${a.total}", Type.small, P.muted, Modifier.padding(bottom = 8.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+            T(titleOf(a), Type.title, maxLines = 2)
+            T(if (a.status == "queued") "Waiting for the queue" else a.current.ifBlank { "Working" }.let { "Now: $it" },
+                Type.small, P.muted, Modifier.padding(top = 4.dp), maxLines = 1)
+            if (a.total > 1) { Spacer(Modifier.height(16.dp)); DotGrid(total = a.total, done = a.done, failed = 0) }
+
+            // controls sit right under what they act on
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (a.status == "running" && !state.lidarrMode) {
+                    PillButton(if (a.paused) "Resume" else "Pause",
+                        { scope.launch { state.control(a, if (a.paused) "resume" else "pause") } },
+                        Modifier.weight(1f), filled = a.paused, dot = a.paused, height = 46.dp)
+                }
+                PillButton(if (state.lidarrMode) "Remove from list" else "Cancel", { scope.launch { state.control(a, "cancel") } },
+                    Modifier.weight(1f), filled = false, dot = false, height = 46.dp)
+            }
+
+            Spacer(Modifier.height(14.dp))
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(if (P.isDark) P.surface else Color(0xFF0A0A0A)).padding(horizontal = 18.dp, vertical = 14.dp)
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(if (P.isDark) P.surface else Color(0xFF0A0A0A)).padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 (if (a.paused) a.log.takeLast(4) + online.vikou.ripstream.LogLine("info", "‖ paused") else a.log.takeLast(5)).forEachIndexed { i, l ->
                     val last = i == minOf(4, a.log.size - 1)
@@ -406,42 +484,36 @@ fun QueueScreen(state: AppState) {
             }
         }
 
-        if (a != null) {
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (a.status == "running" && !state.lidarrMode) {
-                    PillButton(
-                        if (a.paused) "Resume" else "Pause",
-                        { scope.launch { state.control(a, if (a.paused) "resume" else "pause") } },
-                        Modifier.weight(1f), filled = false, dot = false, height = 48.dp,
-                    )
-                }
-                PillButton(if (state.lidarrMode) "Remove from list" else "Cancel", { scope.launch { state.control(a, "cancel") } },
-                    Modifier.weight(1f), filled = false, dot = false, height = 48.dp)
-            }
-        }
-
         val others = state.jobs.filter { it.id != a?.id }
-        if (others.isNotEmpty()) {
-            SectionLabel("History")
-            others.forEachIndexed { i, j ->
+        val next = others.filter { it.status == "queued" }
+        val done = others.filter { it.status != "queued" }
+        @Composable fun group(title: String, jobs: List<Job>) {
+            if (jobs.isEmpty()) return
+            Row(Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 2.dp), verticalAlignment = Alignment.Bottom) {
+                T(title, Type.title.copy(fontSize = 17.sp), modifier = Modifier.weight(1f))
+                T("${jobs.size}", Type.dots.copy(fontSize = 14.sp), P.muted)
+            }
+            jobs.forEachIndexed { i, j ->
                 Box(Modifier.clickable { scope.launch { state.toggleDetails(j) } }) { JobRow(j) }
                 state.expanded?.takeIf { it.id == j.id }?.let {
                     JobDetails(it)
                     if (state.lidarrMode) T("Remove from list", Type.small, P.accent,
-                        Modifier.clickable(role = Role.Button) { scope.launch { state.control(it, "cancel") } }.padding(bottom = 12.dp))
+                        Modifier.padding(start = 20.dp).clickable(role = Role.Button) { scope.launch { state.control(it, "cancel") } }.padding(bottom = 12.dp))
                 }
-                if (i < others.size - 1) Divider()
+                if (i < jobs.size - 1) Divider()
             }
         }
+        group("Up next", next)
+        group("Done", done)
         state.error?.let { T(it, Type.small, P.accent, Modifier.padding(top = 16.dp)) }
     }
 }
 
 @Composable
 private fun JobDetails(j: Job) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-        if (j.summary.isNotBlank()) T(j.summary.replaceFirstChar { it.uppercase() }, Type.small, P.muted)
+    // indented under the row's title, so it reads as part of that job
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, bottom = 14.dp)) {
+        if (j.summary.isNotBlank()) T(j.summary.replaceFirstChar { it.uppercase() }, Type.small, P.fg)
         if (j.playlist.isNotBlank()) T("Playlist: ${j.playlist}", Type.small, P.muted)
         if (j.error.isNotBlank()) T(j.error, Type.small, P.accent)
         if (j.missing.isNotEmpty()) {
@@ -462,17 +534,34 @@ fun SettingsScreen(state: AppState) {
     val s by state.prefs.settings.collectAsState()
     val update = state.prefs::update
     Screen {
-        Header("SETTINGS", (Presets.firstOrNull { it.id == s.theme }?.name ?: "Custom"), P.accent)
-        Spacer(Modifier.height(12.dp))
-        T("Make it yours.", Type.display.copy(fontSize = 34.sp))
+        Header("SETTINGS", if (state.error == null) "connected" else "offline", if (state.error == null) P.fg else P.accent)
 
-        SectionLabel("Appearance")
+        // What you change most first: where music comes from and in what format.
+        if (state.lidarrMode) LidarrSection(state) else SourcesSection(state)
+
+        SectionHeading("When a link is shared")
+        Spacer(Modifier.height(8.dp))
+        Card(padding = 0.dp) {
+            Column {
+                Toggle("Rip automatically", "No confirmation, straight to the queue", s.autoRip) { v -> update { it.copy(autoRip = v) } }
+                Divider()
+                Toggle("Notify when done", "Including when the playlist is ready", s.notify) { v -> update { it.copy(notify = v) } }
+                Divider()
+                Toggle("Wi-Fi only", "Hold shares until you're on Wi-Fi", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } }
+                if (!state.lidarrMode || s.plUrl.isNotBlank()) {
+                    Divider()
+                    Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
+                }
+            }
+        }
+
+        SectionHeading("Appearance")
+        Spacer(Modifier.height(8.dp))
         Segmented(
             listOf(ThemeMode.SYSTEM to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark"),
             s.mode,
         ) { m -> update { it.copy(mode = m, theme = if (it.theme == "custom") "mono" else it.theme) } }
-
-        SectionLabel("Theme")
+        Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val dark = P.isDark
             Presets.forEach { p ->
@@ -509,24 +598,8 @@ fun SettingsScreen(state: AppState) {
             }
         }
 
-        SectionLabel("When a link is shared")
-        Card(padding = 0.dp) {
-            Column {
-                Toggle("Rip automatically", "No confirmation, straight to the queue", s.autoRip) { v -> update { it.copy(autoRip = v) } }
-                Divider()
-                Toggle("Notify when done", "Including when the playlist is ready", s.notify) { v -> update { it.copy(notify = v) } }
-                Divider()
-                Toggle("Wi-Fi only", "Hold shares until you're on Wi-Fi", s.wifiOnly) { v -> update { it.copy(wifiOnly = v) } }
-                if (!state.lidarrMode || s.plUrl.isNotBlank()) {
-                    Divider()
-                    Toggle("Public playlists", "Visible to everyone on Navidrome", s.publicPlaylists) { v -> update { it.copy(publicPlaylists = v) } }
-                }
-            }
-        }
-
-        if (state.lidarrMode) LidarrSection(state) else SourcesSection(state)
-
-        SectionLabel(if (state.lidarrMode) "Lidarr" else "Server")
+        SectionHeading(if (state.lidarrMode) "Lidarr" else "Account")
+        Spacer(Modifier.height(8.dp))
         Card(padding = 0.dp) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -534,10 +607,10 @@ fun SettingsScreen(state: AppState) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         if (state.lidarrMode) {
-                            T("Lidarr ${state.lidarrVersion} · ${if (state.error == null) "connected" else "offline"}", Type.body)
+                            T("Lidarr ${state.lidarrVersion}, ${if (state.error == null) "connected" else "offline"}", Type.body)
                             T(s.lidarrUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
                         } else {
-                            T("${s.username} · ${if (state.error == null) "connected" else "offline"}", Type.body)
+                            T("${s.username}, ${if (state.error == null) "connected" else "offline"}", Type.body)
                             T(s.serverUrl.removePrefix("http://"), Type.small.copy(fontSize = 12.sp), P.muted)
                         }
                     }
@@ -589,7 +662,8 @@ fun LidarrSection(state: AppState) {
     val update = state.prefs::update
     LaunchedEffect(Unit) { if (state.lidarrRoots.isEmpty()) state.loadLidarrOptions() }
 
-    SectionLabel("Adding to Lidarr")
+    SectionHeading("Adding to Lidarr")
+    Spacer(Modifier.height(8.dp))
     Card {
         Column {
             T("Root folder", Type.small.copy(fontSize = 12.sp), P.muted)
@@ -609,7 +683,7 @@ fun LidarrSection(state: AppState) {
             if (state.lidarrRoots.isEmpty()) T("Loading from Lidarr…", Type.small, P.muted)
         }
     }
-    SectionLabel("When you share an artist")
+    SectionLabel("When you share an artist", Modifier.padding(top = 6.dp))
     Segmented(listOf("all" to "All", "latest" to "Latest", "future" to "New only", "none" to "Just add"), s.lidarrArtistMonitor) { v ->
         update { it.copy(lidarrArtistMonitor = v) }
     }
@@ -628,7 +702,8 @@ fun LidarrSection(state: AppState) {
 private fun PlaylistServerSection(state: AppState) {
     val s by state.prefs.settings.collectAsState()
     val scope = rememberCoroutineScope()
-    SectionLabel("Playlists")
+    SectionHeading("Playlists")
+    Spacer(Modifier.height(8.dp))
     if (s.plUrl.isNotBlank()) {
         Card(padding = 0.dp) {
             Column {
@@ -688,7 +763,7 @@ private fun ChoiceRow(name: String, hint: String?, selected: Boolean, onClick: (
 
 /** Row of download sources. Unavailable ones (account not connected) are dimmed. */
 @Composable
-fun SourcePicker(state: AppState, selected: String, onPick: (String) -> Unit) {
+fun SourcePicker(state: AppState, selected: String, showQuality: Boolean = true, onPick: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -713,7 +788,7 @@ fun SourcePicker(state: AppState, selected: String, onPick: (String) -> Unit) {
         }
     }
     val info = state.sources.firstOrNull { it.id == selected }
-    if (info != null) T(info.quality, Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
+    if (info != null && showQuality) T(info.quality, Type.small.copy(fontSize = 12.sp), P.muted, Modifier.padding(top = 6.dp))
 }
 
 @Composable
@@ -724,7 +799,8 @@ fun SourcesSection(state: AppState) {
     fun connected(id: String) = state.sources.firstOrNull { it.id == id }?.available == true
     fun shared(id: String) = state.sources.firstOrNull { it.id == id }?.shared == true
 
-    SectionLabel("Download from")
+    SectionHeading("Downloads")
+    Spacer(Modifier.height(10.dp))
     SourcePicker(state, state.defaultSource) { id ->
         if (state.available(id)) state.setDefaultSource(id)
         else state.sourceMessage = "Connect ${Source.name(id)} below first"
@@ -737,6 +813,7 @@ fun SourcesSection(state: AppState) {
             Modifier.clickable(role = Role.Button) { state.setDefaultSource("") }.padding(vertical = 8.dp))
     }
 
+    SectionLabel("Your sources", Modifier.padding(top = 6.dp))
     Card(padding = 0.dp) {
         Column {
             SourceRow("Deezer", when {
