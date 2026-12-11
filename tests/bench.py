@@ -33,6 +33,11 @@ SCENARIOS = {
     "spotify-album":  ("https://open.spotify.com/album/2noRn2Aes5aoNVsU6iWThc", "flac+mp3", True, "Spotify album, 14 songs matched on Deezer"),
     "deezer-playlist": ("https://www.deezer.com/playlist/1313621735", "flac+mp3", True, "Deezer playlist"),
     "soundcloud":     ("https://soundcloud.com/tavamusic1/night-study-lo-fi-study-beat", "flac+mp3", True, "SoundCloud song (yt-dlp, saved as MP3)"),
+    # share a video, get its song: reading the post is the extra cost
+    "tiktok":         ("https://www.tiktok.com/@teamsabrina/video/7369238555878657326", "flac+mp3", True, "TikTok video, its song"),
+    "instagram":      ("https://www.instagram.com/reel/Ddx35bfJUz1/", "flac+mp3", True, "Instagram Reel, its song"),
+    "youtube-short":  ("https://www.youtube.com/shorts/pwabL95B1Do", "flac+mp3", True, "YouTube Short, its song"),
+    "facebook":       ("https://www.facebook.com/reel/1161564823070427", "flac+mp3", True, "Facebook Reel, its song"),
 }
 
 

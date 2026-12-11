@@ -33,7 +33,13 @@ update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#
   (*Track from TikTok*, *Playlist from Spotify, 3 not found*); the Queue is
   grouped in *Up next* and *Done*; Settings starts with your sources and has
   clear sections. The tab bar hides while typing.
+- **New app icon**: a dot-matrix level meter whose peak dot is red (the
+  notification icon matches).
 - A video site that hangs is given up after 40 s instead of 90.
+- Benchmark: video shares added (`tiktok`, `instagram`, `youtube-short`,
+  `facebook` in `tests/bench.py`): 6.4 to 7.1 s from share to FLAC
+  ([docs/BENCHMARK.md](docs/BENCHMARK.md)).
+- README rewritten for 1.4, new screenshots, share-a-video demo (GIF + MP4).
 - Server update: copy the new `server/media_sources.py` too (`scripts/update.sh`
   and Docker do it). No new Python dependency.
 

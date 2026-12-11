@@ -1,4 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#db2777"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">RS</text>
+  <rect width="64" height="64" rx="14" fill="#0A0A0A"/>
+  <circle cx="16.00" cy="52.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="16.00" cy="44.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="16.00" cy="36.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="24.00" cy="52.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="24.00" cy="44.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="24.00" cy="36.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="24.00" cy="28.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="32.00" cy="52.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="32.00" cy="44.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="40.00" cy="52.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="40.00" cy="44.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="40.00" cy="36.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="48.00" cy="52.00" r="3.47" fill="#F4F4F2"/>
+  <circle cx="24.00" cy="12.00" r="3.47" fill="#E5202E"/>
 </svg>

@@ -20,6 +20,10 @@ library and ran 3 times (median shown); the 100-song playlist ran once.
 | Spotify album (14 songs, matched on Deezer) | 14/14 | 0.8 s | 3.2 s | 24.9 s | **29.1 s** | 2.1 s | 419 MB | flac |
 | Deezer playlist, 100 songs | 100/100 | 0.5 s | – | 170.5 s | **2 min 51 s** | 1.7 s | 2.2 GB | flac, 1 mp3 |
 | SoundCloud link (yt-dlp, saved as MP3) | 1/1 | 1.8 s | – | 7.1 s | **8.9 s** | 8.9 s | 3 MB | mp3 |
+| TikTok video → its song (1.4) | 1/1 | 2.8 s | 0.3 s | 3.0 s | **6.4 s** | 6.4 s | 22 MB | flac |
+| Instagram Reel → its song (1.4) | 1/1 | 3.3 s | 0.5 s | 3.0 s | **6.9 s** | 6.9 s | 22 MB | flac |
+| YouTube Short → its song (1.4) | 1/1 | 3.0 s | 0.5 s | 3.3 s | **7.1 s** | 7.1 s | 28 MB | flac |
+| Facebook Reel → its song (1.4) | 1/1 | 3.3 s | 0.6 s | 3.0 s | **7.1 s** | 7.1 s | 22 MB | flac |
 
 In the 100-song playlist, one song failed on Deezer and came from YouTube
 through the [fallback](SOURCES.md#missing-songs-other-sources-fallback): the
@@ -43,6 +47,11 @@ took 5.3 s.
   from Deezer (reading Spotify), then it's the same download.
 - **Big playlists don't hit Deezer's rate limit**: matching runs about 2.4
   songs per second, under Deezer's limit (no "quota" errors in 300 lookups).
+- **A video share costs about 1.5 s more than a song link**: reading the
+  post (TikTok, Instagram, YouTube, Facebook page) takes about 3 s instead of
+  0.3 s, then the song is matched and downloaded like any other. The post's
+  video is never downloaded. (Same server, 2026-12-11; in the same run a
+  Spotify song link took 5.3 s.)
 - **YouTube and SoundCloud are slower per song** (yt-dlp downloads one song at
   a time and converts it to MP3), and they are only used for songs your main
   source doesn't have.
@@ -64,7 +73,8 @@ python tests/bench.py ... --only deezer-album,deezer-album-mp3
 ```
 
 Scenarios: `text-track`, `spotify-track`, `deezer-album`, `deezer-album-mp3`,
-`spotify-album`, `deezer-playlist`, `soundcloud`. The script only needs Python's
+`spotify-album`, `deezer-playlist`, `soundcloud`, `tiktok`, `instagram`,
+`youtube-short`, `facebook`. The script only needs Python's
 standard library. Your numbers depend mostly on your connection and on how busy
 Deezer is.
 

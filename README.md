@@ -1,56 +1,93 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/icon.svg" width="88" height="88" alt=""></p>
 
-# Rip Stream
+<h1 align="center">Rip Stream</h1>
 
-Share a song, album, playlist or artist from **any music app** to Rip Stream.
-Your server finds it on the source you pick (**Deezer, Qobuz, Tidal, YouTube or
-SoundCloud**), downloads it (FLAC when the source has it) into **Navidrome**,
-builds the playlist, and your phone tells you when it's ready. A song your
-source doesn't have is looked for on your other sources, then YouTube; you pick
-**FLAC only**, **MP3 only** or **FLAC + MP3**.
+<p align="center">
+Share a song, an album, a playlist, an artist, or a TikTok, from any app.<br>
+Your server downloads it in FLAC into <b>Navidrome</b>, and your phone tells you when it's ready.
+</p>
 
-**Share a video, get its song.** A TikTok, Instagram Reel, YouTube Short or
-Facebook Reel names the song it uses: share the video to Rip Stream and that
-song is downloaded like any other. No audio recognition: only what the platform
-itself says, and an "original sound" is never downloaded as a song
-([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
+<p align="center">
+<a href="https://github.com/VikouOff/rip-stream/releases/latest"><b>Download the APK</b></a> ·
+<a href="docs/SETUP.md">Set up the server</a> ·
+<a href="docs/LIDARR.md">Use it with Lidarr</a> ·
+<a href="CHANGELOG.md">What's new in 1.4</a>
+</p>
+
+<p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: a Deezer album ripping on Home, the queue with live progress, sources in Settings, dark mode"></p>
+
+## What it does
+
+**Share music from any app.** Spotify, Apple Music, YouTube Music, Deezer,
+Tidal, Qobuz, SoundCloud, Shazam, Bandcamp, Amazon Music… tap **Share →
+Rip Stream**. Your server finds it on the source you pick (**Deezer, Qobuz,
+Tidal, YouTube or SoundCloud**), downloads it (FLAC when the source has it),
+builds the playlist in Navidrome, and sends a notification when it's done. A
+song your source doesn't have is looked for on your other sources, then
+YouTube. You choose **FLAC only**, **MP3 only** or **FLAC + MP3**.
+
+**Share a video, get its song.** A TikTok, an Instagram Reel, a YouTube Short or
+a Facebook Reel names the song it uses: share the video and that song is
+downloaded like any other. No audio recognition and no login: only what the
+platform itself shows next to the video. A post with an *original sound*, or an
+X / Snapchat / Reddit video that names no song, ends with a clear "no song"
+instead of an error ([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
 
 <p align="center"><img src="docs/media/share-video.gif" width="300" alt="A TikTok, an Instagram Reel, a YouTube Short and a Facebook Reel shared to Rip Stream: each song lands in the queue; a TikTok original sound and an X post end with No song"><br>
-<sub>TikTok, Instagram, YouTube Shorts, Facebook, then an original sound and an X post (4× speed). <a href="docs/media/share-video.mp4">MP4</a></sub></p>
+<sub>TikTok, Instagram, YouTube Shorts, Facebook, then an original sound and an X post (4× speed) · <a href="docs/media/share-video.mp4">MP4</a></sub></p>
 
-**Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen,
+**Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen and
 paste your Lidarr address and API key: no Rip Stream server needed. Shared
-links are added to Lidarr, which downloads them, and shared playlists are rebuilt on
-your Navidrome. Guide: [docs/LIDARR.md](docs/LIDARR.md).
-APK: [Releases](https://github.com/VikouOff/rip-stream/releases/latest).
+links (videos too) are added to Lidarr, and shared playlists are rebuilt on your
+Navidrome ([docs/LIDARR.md](docs/LIDARR.md)).
 
-<p align="center"><img src="docs/media/showcase.png" alt="Rip Stream app: home, queue, sources, dark mode"><br><sub>Screens from 1.3; 1.4 has a new layout, see the video above.</sub></p>
+**The downloads run on the server.** Close the app, lock the phone, lose
+signal: the job keeps going, and the notification comes with **Open Navidrome**
+and the list of songs that weren't found anywhere.
 
-## Showcase
+## The app
 
-**The app**: share from any music app, pick where to download from, follow the
-job live; you get a notification when the playlist is in Navidrome.
+<p align="center"><img src="docs/media/flow.png" alt="Share sheet with Rip Stream, connect screen, a TikTok post with no song explained in the queue, format and share settings"></p>
 
-<p align="center"><img src="docs/media/flow.png" alt="Share sheet, connect screen, job details with missing tracks, Qobuz and Tidal login"></p>
+- **Home**: the link box sits at the bottom, within thumb reach, with the source
+  chips and a *Copied from…* suggestion above it. A running job shows big, with
+  its progress in dots; below, your recent jobs, each described in a few words
+  (*Track from TikTok*, *Playlist from Spotify, 3 not found*).
+- **Queue**: the running job with **Pause** / **Cancel** and the live log, then
+  *Up next* and *Done*. Tap a job to see what was missing, or why a video had
+  no song.
+- **Settings**: your sources first (connect Qobuz or Tidal from the phone),
+  then what happens when a link is shared, the look, and your account.
 
 **Themes**: Mono, Signal, Paper, Ocean or your own colours, each in light and dark.
 
-<p align="center"><img src="docs/media/themes.png" alt="Ocean, Paper, Signal dark and Mono dark themes"></p>
+<p align="center"><img src="docs/media/themes.png" alt="Ocean dark, Paper, Signal dark and Mono dark themes"></p>
 
-**The installer**: one command, asks a few questions, shows a settings menu
-you can come back to (`setup.sh --settings`).
+More screenshots: [docs/media/screenshots](docs/media/screenshots) · how to
+build, install and use it: [docs/ANDROID.md](docs/ANDROID.md).
 
-<p align="center"><img src="docs/media/installer.gif" width="720" alt="The interactive installer: questions, settings menu, install"></p>
-<p align="center"><sub><a href="docs/media/installer.mp4">MP4 version</a> · more screenshots in <a href="docs/media/screenshots">docs/media/screenshots</a></sub></p>
+## Speed
+
+An album lands in your library in about **30 s in FLAC** (2 s per song), **18 s
+in MP3**; a 100-song playlist in under 3 minutes; a single song in about 5 s. A
+video share takes **6 to 7 s** from share to FLAC: reading the post costs about
+3 s, then it's a normal song download (the video itself is never downloaded).
+
+![Seconds per song for each kind of share](docs/media/benchmark.svg)
+
+Measured with [`tests/bench.py`](tests/bench.py) on a small home server (2014
+laptop CPU, Deezer Premium), median of 3 runs. Full table, what it shows, and
+how to run it on your own server: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 ## How it works
 
 ```
-Spotify / YouTube / Apple Music / …  ──share──▶  Rip Stream app
+Spotify / YouTube / TikTok / Apple Music / …  ──share──▶  Rip Stream app
                                                     │ POST /api/jobs
                                                     ▼
                                     Rip Stream server (this repo, Python)
-                                      resolves the link → matches on your source
+                                      reads the link (a video: the song the post names)
+                                      → matches it on your source
                                       (missing songs: your other sources, then YouTube)
                                                     │ streamrip / yt-dlp
                                                     ▼
@@ -58,9 +95,6 @@ Spotify / YouTube / Apple Music / …  ──share──▶  Rip Stream app
                                                     │
                     any Subsonic app (Symfonium, Feishin, Amperfy…) plays it
 ```
-
-The download runs **on the server**: the phone can sleep or lose signal. It
-polls the job and posts a notification with the result.
 
 ## What you need
 
@@ -88,6 +122,9 @@ sudo ./scripts/setup.sh -y --docker --cli-name rip --port 5050
 
 # Build the Android app and let the server host it
 ./scripts/build-apk.sh --server https://rip.example.com --publish
+
+# Update to a new version
+git pull && sudo ./scripts/update.sh
 ```
 
 Then follow **[docs/SETUP.md](docs/SETUP.md)**: it walks through every step,
@@ -96,15 +133,13 @@ from a blank server to the first download.
 **Just the app?** Download `rip-stream.apk` from the
 [Releases page](https://github.com/VikouOff/rip-stream/releases/latest): type
 your server's address at first start, or pick **Lidarr** ([docs/LIDARR.md](docs/LIDARR.md)).
-What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+Install a new APK over the old one: settings are kept.
 
-## Speed
+**The installer**: one command, asks a few questions, shows a settings menu
+you can come back to (`setup.sh --settings`).
 
-An album lands in your library in about **30 s in FLAC** (2 s per song) and
-**18 s in MP3**; a 100-song playlist in under 3 minutes. Measured on a 2014
-laptop CPU, details and how to run it on your server: [docs/BENCHMARK.md](docs/BENCHMARK.md).
-
-![Seconds per song for each kind of share](docs/media/benchmark.svg)
+<p align="center"><img src="docs/media/installer.gif" width="720" alt="The interactive installer: questions, settings menu, install"><br>
+<sub><a href="docs/media/installer.mp4">MP4 version</a></sub></p>
 
 ## Documentation
 
@@ -112,14 +147,14 @@ laptop CPU, details and how to run it on your server: [docs/BENCHMARK.md](docs/B
 |---|---|
 | [docs/SETUP.md](docs/SETUP.md) | Step-by-step install (native, Docker, NixOS), installer questions and settings menu, Deezer ARL, Spotify keys, first rip |
 | [docs/LIDARR.md](docs/LIDARR.md) | Use the app with your Lidarr instead of a Rip Stream server: API key, connect, what each link adds, playlists on Navidrome, with screenshots |
-| [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist) and the test results |
+| [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist), video platforms, and the test results |
 | [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; fallback for missing songs; FLAC / MP3 format; what needs a subscription; what's impossible (DRM) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |
 | [docs/ANDROID.md](docs/ANDROID.md) | Building, signing and installing the app; using it; settings and themes |
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |
 | [docs/SERVER.md](docs/SERVER.md) | Configuration variables, HTTP API, how link resolution works, every file explained |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common errors and fixes |
-| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Speed: seconds per song for each kind of share, and how to measure your own server |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Speed: seconds per song for each kind of share (videos included), and how to measure your own server |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version (APKs on the [Releases page](https://github.com/VikouOff/rip-stream/releases)) |
 
 ## Share anything: track, album, playlist, artist
@@ -235,8 +270,8 @@ tests/
   test_media_sources.py  offline test of the video readers (the app's MediaSourcesTest reads the same files)
   linktest.py            dry run of those links through the server (downloads nothing)
   bench.py               speed benchmark (end to end, or matching only) → docs/BENCHMARK.md
-assets/icon.svg          app icon
-docs/media/              showcase images, screenshots, installer demo (GIF + MP4)
+assets/icon.svg          app icon (a dot-matrix level meter, red peak)
+docs/media/              showcase images, screenshots, video-share and installer demos (GIF + MP4), benchmark chart
 ```
 
 ## Legal
