@@ -20,8 +20,8 @@ android {
         applicationId = "online.vikou.ripstream"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.4.1"
+        versionCode = 8
+        versionName = "1.5"
         // Defaults shown on first launch. Set them in ~/.gradle/gradle.properties
         // (ripstream.server=https://rip.example.com, ripstream.navidromeWeb=https://music.example.com)
         // or pass -Pripstream.server=... ; see docs/ANDROID.md.

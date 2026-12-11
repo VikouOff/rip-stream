@@ -1,8 +1,9 @@
 # Installed by scripts/setup.sh to /etc/systemd/system/ripstream.service
 [Unit]
 Description=Rip Stream server (streamrip-web)
-After=network-online.target docker.service
-Wants=network-online.target
+After=network-online.target docker.service ripstream-music.service
+# ripstream-music = the Google Drive mount, only there when the music is on Drive
+Wants=network-online.target ripstream-music.service
 
 [Service]
 Type=simple

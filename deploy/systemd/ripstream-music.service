@@ -1,0 +1,35 @@
+# Installed by scripts/setup.sh to /etc/systemd/system/ripstream-music.service when
+# the music is kept on Google Drive (docs/STORAGE.md). It mounts the Drive folder at
+# the music folder, so Navidrome and Rip Stream use it like a normal folder.
+# setup.sh fills in the @...@ values.
+[Unit]
+Description=Rip Stream music library on Google Drive (rclone mount)
+Wants=network-online.target
+After=network-online.target
+Before=ripstream.service docker.service
+
+[Service]
+Type=notify
+ExecStartPre=mkdir -p @MUSIC_ROOT@ @CACHE_DIR@
+# full cache: songs you play stay on this disk (up to @CACHE_SIZE@), new downloads are
+# written here first and uploaded in the background. Quality is untouched: the same
+# FLAC file is stored on Drive and read back byte for byte.
+ExecStart=@RCLONE@ mount @REMOTE@ @MUSIC_ROOT@ \
+  --config @RCLONE_CONFIG@ \
+  --cache-dir @CACHE_DIR@ \
+  --vfs-cache-mode full \
+  --vfs-cache-max-size @CACHE_SIZE@ \
+  --vfs-cache-max-age 720h \
+  --vfs-cache-min-free-space 2G \
+  --vfs-read-ahead 64M \
+  --buffer-size 32M \
+  --dir-cache-time 1000h \
+  --poll-interval 1m \
+  --allow-other \
+  --uid 1000 --gid 1000 --umask 002
+ExecStop=/bin/sh -c 'fusermount3 -uz @MUSIC_ROOT@ 2>/dev/null || fusermount -uz @MUSIC_ROOT@'
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

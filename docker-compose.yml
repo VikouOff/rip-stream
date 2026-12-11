@@ -11,7 +11,8 @@ services:
       - "${BIND:-127.0.0.1}:${NAVIDROME_PORT:-4533}:4533"
     environment:
       ND_LOGLEVEL: info
-      ND_SCANSCHEDULE: "@every 5m"
+      # setup.sh: every 5m for a local folder, 1h on Google Drive (Rip Stream asks for a scan after each job)
+      ND_SCANSCHEDULE: "${ND_SCANSCHEDULE:-@every 5m}"
     volumes:
       - ${NAVIDROME_DATA:-./data/navidrome}:/data
       - ${MUSIC_ROOT:-./music}:/music:ro
@@ -38,7 +39,12 @@ services:
       # YouTube's bot check: put a cookies.txt here (docs/TROUBLESHOOTING.md)
       YTDLP_COOKIES: /data/youtube-cookies.txt
       MIN_MATCH_SCORE: ${MIN_MATCH_SCORE:-0.55}
+      # local or drive (MUSIC_ROOT is a Google Drive mount made on the host, docs/STORAGE.md)
+      STORAGE: ${STORAGE:-local}
+      DRIVE_CACHE_DIR: /drive-cache
     volumes:
       - ${MUSIC_ROOT:-./music}:/music
+      # rclone's cache folder, only read to check free space before a job
+      - ${DRIVE_CACHE:-./data/drive-cache}:/drive-cache:ro
       - ${NAVIDROME_DATA:-./data/navidrome}:/navidrome
       - ${DATA_DIR:-./data/ripstream}:/data

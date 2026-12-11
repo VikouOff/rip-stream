@@ -46,7 +46,7 @@ keep the value in `[brackets]`, type `-` to clear one):
 |---|---|---|
 | 1 | Install type | `native` (systemd + venv) or `docker` |
 | 2 | Folders & network | install folder (prefix, default `/opt/ripstream`), data folder, listen address (`127.0.0.1` or `0.0.0.0`), port (`5050`; it refuses a port already in use) |
-| 3 | Navidrome | install it for you (Docker, port, data folder), use an existing one (its address), or skip; the music folder |
+| 3 | Navidrome | install it for you (Docker, port, data folder), use an existing one (its address), or skip; the music folder, and where it's kept: this disk or Google Drive ([STORAGE.md](STORAGE.md)) |
 | 4 | Downloads | default source (Deezer, Qobuz, Tidal, YouTube, SoundCloud), Deezer / Tidal / Qobuz quality, **format** (FLAC + MP3, FLAC only, MP3 only), whether songs missing on the source are looked for on the **other sources**, match strictness (0–1). Users can change source, format and fallback in the app/CLI, see [SOURCES.md](SOURCES.md) |
 | 5 | Spotify API keys | optional, see step 4 below |
 | 6 | Terminal command | its name (`rip-stream`, `rip`, `music`, `install`…, or `none`) and folder |
@@ -93,6 +93,9 @@ setting has a flag:
 | `--prefix DIR` / `--data-dir DIR` | Program and data folders |
 | `--host 0.0.0.0` / `--port 5050` | Listen address and port. With `0.0.0.0`, firewall it! |
 | `--music-root DIR` | Navidrome music folder |
+| `--storage local\|drive` | Keep the music on this disk or on Google Drive ([STORAGE.md](STORAGE.md)) |
+| `--drive-remote REMOTE:FOLDER` | rclone remote and Drive folder (default `gdrive:music`) |
+| `--drive-cache DIR`, `--drive-cache-size 10G` | Cache on this disk for songs played and new downloads |
 | `--navidrome install\|existing\|none` | Navidrome handling (`--no-navidrome` = existing) |
 | `--navidrome-port P` / `--navidrome-url URL` / `--navidrome-data DIR` | Navidrome details |
 | `--default-source deezer\|qobuz\|tidal\|youtube\|soundcloud` | Source used when the user doesn't pick one |

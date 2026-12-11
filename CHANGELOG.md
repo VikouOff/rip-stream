@@ -4,6 +4,25 @@ APK downloads: [Releases](https://github.com/VikouOff/rip-stream/releases).
 Install a new APK over the old one, settings are kept. If you run a server,
 update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#10-keep-it-up-to-date)).
 
+## 1.5: music on this disk or on Google Drive
+
+- **Choose where the music is kept**: on the server's disk, as before, or on
+  **Google Drive**. The installer asks (*Where is the music kept?*, setting 26
+  in `setup.sh --settings`, or `--storage drive`). On Drive, the folder is
+  mounted with rclone and this disk only keeps a cache (10 GB by default) of
+  the songs you play and the new downloads. Quality is unchanged: the FLAC
+  files are stored as they are. Music already on the disk is uploaded first.
+  Everything in [docs/STORAGE.md](docs/STORAGE.md).
+- On Drive, Rip Stream asks Navidrome to scan right after each job (its file
+  watcher can't see changes on a mount), and checks the room left on Drive
+  and on the cache disk before starting.
+- The app shows where the music is: *5.0 TB free on Google Drive*.
+- New files: `deploy/systemd/ripstream-music.service` (the mount),
+  `deploy/nixos/music-drive.nix`. Server settings `STORAGE` and
+  `DRIVE_CACHE_DIR` ([SERVER.md](docs/SERVER.md)).
+- Server update: `git pull && sudo ./scripts/update.sh`, then
+  `sudo ./scripts/setup.sh --settings` to switch to Drive.
+
 ## 1.4.1: TikTok "original sound" that is really a song
 
 - Many TikToks are labelled *original sound* (*son original*…) while playing a

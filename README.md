@@ -101,7 +101,7 @@ Spotify / YouTube / TikTok / Apple Music / …  ──share──▶  Rip Stream
 
 | | |
 |---|---|
-| A Linux server | Debian/Ubuntu, Fedora, Arch or NixOS. 1 GB RAM is enough. Disk for your music. *(Not needed in [Lidarr mode](docs/LIDARR.md): just the app and your Lidarr.)* |
+| A Linux server | Debian/Ubuntu, Fedora, Arch or NixOS. 1 GB RAM is enough. Disk for your music, or keep it on [Google Drive](docs/STORAGE.md) with a small cache. *(Not needed in [Lidarr mode](docs/LIDARR.md): just the app and your Lidarr.)* |
 | One download source | **Deezer Premium**, **Qobuz Studio/Sublime** or **Tidal** for FLAC; or nothing at all with YouTube / SoundCloud (lossy). See [docs/SOURCES.md](docs/SOURCES.md). |
 | An Android phone | Android 8+. |
 | Optional | A Spotify developer app (free, better Spotify support), a domain + Cloudflare, or Tailscale. |
@@ -150,6 +150,7 @@ you can come back to (`setup.sh --settings`).
 | [docs/LIDARR.md](docs/LIDARR.md) | Use the app with your Lidarr instead of a Rip Stream server: API key, connect, what each link adds, playlists on Navidrome, with screenshots |
 | [docs/LINKS.md](docs/LINKS.md) | Every app × link type (track/album/playlist/artist), video platforms, and the test results |
 | [docs/SOURCES.md](docs/SOURCES.md) | Where music is downloaded from: Deezer, Qobuz, Tidal, YouTube, SoundCloud; fallback for missing songs; FLAC / MP3 format; what needs a subscription; what's impossible (DRM) |
+| [docs/STORAGE.md](docs/STORAGE.md) | Keep the music on this server's disk or on Google Drive (rclone mount + cache, same quality) |
 | [docs/EXPOSE.md](docs/EXPOSE.md) | Reaching the server from your phone: Tailscale, Cloudflare Tunnel, nginx + HTTPS |
 | [docs/ANDROID.md](docs/ANDROID.md) | Building, signing and installing the app; using it; settings and themes |
 | [docs/CLI.md](docs/CLI.md) | `rip-stream <link>` from a terminal |
@@ -259,9 +260,11 @@ docker-compose.yml       Navidrome + server in Docker
 .env.example             settings for docker compose
 deploy/
   systemd/ripstream.service       unit installed by setup.sh
+  systemd/ripstream-music.service Google Drive mount, when the music is kept on Drive → docs/STORAGE.md
   nginx/ripstream.conf            reverse-proxy examples (own subdomain or /rip)
   nixos/ripstream.nix             NixOS service
   nixos/navidrome.nix             NixOS Navidrome + nginx router
+  nixos/music-drive.nix           NixOS: music folder on Google Drive
 scripts/
   setup.sh               interactive installer + settings menu (--settings, --uninstall)
   build-apk.sh           builds and signs the APK

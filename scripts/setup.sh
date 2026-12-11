@@ -16,6 +16,8 @@
 # Any setting can also be given on the command line (useful with -y):
 #   --mode native|docker   --prefix DIR   --data-dir DIR   --host ADDR   --port N
 #   --music-root DIR       --navidrome install|existing|none
+#   --storage local|drive  --drive-remote REMOTE:FOLDER  --drive-cache DIR
+#   --drive-cache-size 10G (music on Google Drive through rclone, docs/STORAGE.md)
 #   --navidrome-port N     --navidrome-url URL   --navidrome-data DIR
 #   --quality flac|mp3-320|mp3-128   (Deezer)   --match-score 0.55
 #   --default-source deezer|qobuz|tidal|youtube|soundcloud
@@ -57,6 +59,10 @@ S_DATA_DIR=/var/lib/ripstream
 S_HOST=127.0.0.1
 S_PORT=5050
 S_MUSIC_ROOT=/var/lib/navidrome/music
+S_STORAGE=local
+S_DRIVE_REMOTE=gdrive:music
+S_DRIVE_CACHE=/var/cache/ripstream-drive
+S_DRIVE_CACHE_SIZE=10G
 S_ND_MODE=install
 S_ND_PORT=4533
 S_ND_URL=http://127.0.0.1:4533
@@ -78,7 +84,8 @@ S_CF_TOKEN=
 S_PUBLIC_URL=
 S_BUILD_APK=no
 SETTINGS=(MODE PREFIX DATA_DIR HOST PORT MUSIC_ROOT ND_MODE ND_PORT ND_URL ND_DATA QUALITY
-          DEFAULT_SOURCE TIDAL_QUALITY QOBUZ_QUALITY FORMAT FALLBACK MATCH SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK)
+          DEFAULT_SOURCE TIDAL_QUALITY QOBUZ_QUALITY FORMAT FALLBACK MATCH SPOTIFY_ID SPOTIFY_SECRET CLI_NAME CLI_DIR EXPOSE DOMAIN CF_TOKEN PUBLIC_URL BUILD_APK
+          STORAGE DRIVE_REMOTE DRIVE_CACHE DRIVE_CACHE_SIZE)
 
 load_settings() {
   [ -r "$CONF" ] || return 1
@@ -165,6 +172,8 @@ v_cli()   { [ "$1" = none ] && return 0
             local e; e=$(command -v "$1" 2>/dev/null || true)
             if [ "$1" != install ] && [ -n "$e" ] && ! grep -qs RIPSTREAM_CLI_NAME "$e"; then
               echo "'$1' is already a command ($e): pick another name"; return 1; fi; }
+v_remote(){ [[ "$1" =~ ^[A-Za-z0-9_.-]+:[^[:space:]]*$ ]] || { echo "an rclone remote and folder, e.g. gdrive:music"; return 1; }; }
+v_size()  { [[ "$1" =~ ^[0-9]+[KMGT]$ ]] || { echo "a size like 10G or 500M"; return 1; }; }
 v_domain(){ [ -z "$1" ] || [[ "$1" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo "a domain like rip.example.com"; return 1; }; }
 
 port_busy() { command -v ss >/dev/null && ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
@@ -216,6 +225,7 @@ wizard() {
     existing "I already run Navidrome" \
     none     "skip, I'll set it up later"
   ask S_MUSIC_ROOT "Music folder (Rip Stream writes into <folder>/FLAC)" v_path
+  ask_storage
   if [ "$S_ND_MODE" = install ]; then
     ask S_ND_PORT "Navidrome port" v_port
     ask S_ND_DATA "Navidrome data folder" v_path
@@ -289,6 +299,18 @@ wizard() {
   yesno S_BUILD_APK "Build the Android app now?"
 }
 
+ask_storage() {
+  choose S_STORAGE "Where is the music kept?" \
+    local "on this server's disk" \
+    drive "on Google Drive (mounted with rclone; this disk keeps only a cache)"
+  [ "$S_STORAGE" = drive ] || return 0
+  hint "Same quality: the FLAC files are stored on Drive as they are. Songs you play"
+  hint "and new downloads stay in the cache on this disk; older ones are read from Drive."
+  ask S_DRIVE_REMOTE "rclone remote and Drive folder (remote:folder)" v_remote
+  ask S_DRIVE_CACHE "Cache folder on this disk" v_path
+  ask S_DRIVE_CACHE_SIZE "Cache size" v_size
+}
+
 # ------------------------------------------------------------------ settings menu
 show_settings() {
   local sec; sec() { [ -n "$1" ] && echo "set" || echo "${D}not set${N}"; }
@@ -321,6 +343,7 @@ show_settings() {
   row "Cloudflare token"    "$(sec "$S_CF_TOKEN")"
   row "App address"         "${S_PUBLIC_URL:-${D}–${N}}"
   row "Build Android app"   "$S_BUILD_APK"
+  row "Music storage"       "$([ "$S_STORAGE" = drive ] && echo "Google Drive  ${D}$S_DRIVE_REMOTE, cache $S_DRIVE_CACHE ($S_DRIVE_CACHE_SIZE)${N}" || echo local)"
 }
 edit_setting() {
   local auto_url; auto_url=$(default_public_url)   # was the app address still automatic?
@@ -352,6 +375,7 @@ edit_setting() {
     24) ask_secret S_CF_TOKEN "Cloudflare tunnel token" ;;
     25) ask S_PUBLIC_URL "Address the app will use" v_url ;;
     26) yesno S_BUILD_APK "Build the Android app?" ;;
+    26) ask_storage ;;
     *)  warn "no setting $1" ;;
   esac
   # keep an automatic app address in sync with port / access / domain changes
@@ -413,6 +437,83 @@ need_docker() {
 
 wait_http() { local _; for _ in $(seq 30); do curl -fsS -m 2 "$1" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
+# ------------------------------------------------------------------ music storage
+# Navidrome rescans on its own every 5 min for a local folder. On Drive a full walk
+# costs more and Rip Stream asks for a scan after each job, so once an hour is enough.
+nd_scan_schedule() { [ "$S_STORAGE" = drive ] && echo "@every 1h" || echo "@every 5m"; }
+
+MUSIC_UNIT=/etc/systemd/system/ripstream-music.service
+
+install_rclone() {
+  command -v rclone >/dev/null && command -v fusermount3 >/dev/null && return 0
+  case "$OS" in
+    apt)    apt-get install -y -qq rclone fuse3 >/dev/null ;;
+    dnf)    dnf install -y -q rclone fuse3 ;;
+    pacman) pacman -S --noconfirm --needed rclone fuse3 >/dev/null ;;
+    *)      command -v rclone >/dev/null || die "install rclone and fuse3, then run this again" ;;
+  esac
+  command -v rclone >/dev/null || die "rclone didn't install"
+}
+
+setup_storage() {
+  if [ "$S_STORAGE" != drive ]; then
+    if [ -f "$MUSIC_UNIT" ]; then
+      step "Music storage: this disk"
+      systemctl disable --now ripstream-music >/dev/null 2>&1 || true
+      rm -f "$MUSIC_UNIT"; systemctl daemon-reload
+      ok "Google Drive mount removed"
+      hint "Your songs are still on Drive. Copy them here with: rclone copy $S_DRIVE_REMOTE $S_MUSIC_ROOT -P"
+    fi
+    return 0
+  fi
+  step "Music storage: Google Drive ($S_DRIVE_REMOTE)"
+  if [ "$OS" = nixos ]; then
+    warn "NixOS: import deploy/nixos/music-drive.nix (remote $S_DRIVE_REMOTE, folder $S_MUSIC_ROOT), then nixos-rebuild switch"
+    return 0
+  fi
+  install_rclone
+  local remote=${S_DRIVE_REMOTE%%:*}
+  if ! rclone listremotes 2>/dev/null | grep -qx "$remote:"; then
+    [ "$INTERACTIVE" = 1 ] && [ "$YES" = 0 ] || die "no rclone remote '$remote': run  rclone config  first (docs/STORAGE.md)"
+    hint "Connect Google Drive: n (new remote), name: $remote, storage: drive."
+    hint "Leave client_id empty, or use your own to avoid Google's 'rate limit exceeded' (docs/STORAGE.md)."
+    hint "No browser on this server? Answer n to 'Use web browser' and follow what rclone prints."
+    rclone config
+    rclone listremotes | grep -qx "$remote:" || die "remote '$remote' wasn't created"
+  fi
+  rclone mkdir "$S_DRIVE_REMOTE" || die "can't reach $S_DRIVE_REMOTE (check: rclone lsd $remote:)"
+  ok "Drive folder $S_DRIVE_REMOTE"
+
+  # Songs already in the folder would be hidden under the mount: upload them first.
+  if ! mountpoint -q "$S_MUSIC_ROOT" && [ -n "$(ls -A "$S_MUSIC_ROOT" 2>/dev/null)" ]; then
+    local size up=yes; size=$(du -sh "$S_MUSIC_ROOT" | cut -f1)
+    if [ "$INTERACTIVE" = 1 ] && [ "$YES" = 0 ]; then
+      yesno up "Upload the $size already in $S_MUSIC_ROOT to Drive now (needed to keep it)?"
+    fi
+    [ "$up" = yes ] || die "$S_MUSIC_ROOT isn't empty: upload it first (rclone copy $S_MUSIC_ROOT $S_DRIVE_REMOTE -P) or move it away"
+    step "Uploading $size to $S_DRIVE_REMOTE (hours for a big library; safe to re-run)"
+    rclone copy "$S_MUSIC_ROOT" "$S_DRIVE_REMOTE" --transfers 4 --checkers 8 --drive-chunk-size 64M -P
+    rclone check "$S_MUSIC_ROOT" "$S_DRIVE_REMOTE" --one-way --size-only || die "upload incomplete: run setup again to resume"
+    local keep; keep="$S_MUSIC_ROOT.local-$(date +%Y%m%d)"
+    mv "$S_MUSIC_ROOT" "$keep"; mkdir -p "$S_MUSIC_ROOT"
+    ok "uploaded; the local copy is kept in $keep (delete it once you're happy)"
+  fi
+
+  mkdir -p "$S_DRIVE_CACHE"
+  sed -e "s#@RCLONE@#$(command -v rclone)#" -e "s#@REMOTE@#$S_DRIVE_REMOTE#" \
+      -e "s#@MUSIC_ROOT@#$S_MUSIC_ROOT#g" -e "s#@CACHE_DIR@#$S_DRIVE_CACHE#g" \
+      -e "s#@CACHE_SIZE@#$S_DRIVE_CACHE_SIZE#g" \
+      -e "s#@RCLONE_CONFIG@#$(rclone config file | tail -1)#" \
+      "$REPO/deploy/systemd/ripstream-music.service" > "$MUSIC_UNIT"
+  systemctl daemon-reload
+  systemctl enable ripstream-music >/dev/null 2>&1
+  systemctl restart ripstream-music
+  local _; for _ in $(seq 20); do mountpoint -q "$S_MUSIC_ROOT" && break; sleep 1; done
+  if mountpoint -q "$S_MUSIC_ROOT"; then ok "Drive mounted at $S_MUSIC_ROOT (cache $S_DRIVE_CACHE, $S_DRIVE_CACHE_SIZE)"
+  else die "Drive mount didn't come up: journalctl -u ripstream-music -e"; fi
+  mkdir -p "$S_MUSIC_ROOT/FLAC"
+}
+
 # ------------------------------------------------------------------ install steps
 write_env() { # native: /etc/ripstream/ripstream.env from the settings
   umask 077
@@ -441,6 +542,8 @@ MIN_FREE_MB=300
 MIN_MATCH_SCORE=$S_MATCH
 RIPSTREAM_HOST=$S_HOST
 RIPSTREAM_PORT=$S_PORT
+STORAGE=$S_STORAGE
+DRIVE_CACHE_DIR=$([ "$S_STORAGE" = drive ] && echo "$S_DRIVE_CACHE")
 EOF
   umask 022
   ok "$ETC/ripstream.env"
@@ -466,7 +569,7 @@ install_navidrome_docker() { # native mode only
   chown -R 1000:1000 "$S_ND_DATA"
   chown 1000:1000 "$S_MUSIC_ROOT" "$S_MUSIC_ROOT/FLAC"
   docker run -d --name navidrome --restart unless-stopped --user 1000:1000 \
-    -p "$S_HOST:$S_ND_PORT:4533" -e ND_SCANSCHEDULE='@every 5m' \
+    -p "$S_HOST:$S_ND_PORT:4533" -e ND_SCANSCHEDULE="$(nd_scan_schedule)" \
     -v "$S_ND_DATA:/data" -v "$S_MUSIC_ROOT:/music:ro" deluan/navidrome:latest >/dev/null
   ok "Navidrome on http://$S_HOST:$S_ND_PORT"
 }
@@ -535,6 +638,9 @@ MIN_FREE_MB=300
 MIN_MATCH_SCORE=$S_MATCH
 SPOTIFY_CLIENT_ID=$S_SPOTIFY_ID
 SPOTIFY_CLIENT_SECRET=$S_SPOTIFY_SECRET
+STORAGE=$S_STORAGE
+DRIVE_CACHE=$([ "$S_STORAGE" = drive ] && echo "$S_DRIVE_CACHE" || echo "$S_DATA_DIR/drive-cache")
+ND_SCANSCHEDULE=$(nd_scan_schedule)
 EOF
   umask 022
   ok ".env"
@@ -704,6 +810,7 @@ uninstall() {
   step "Uninstalling Rip Stream"
   systemctl disable --now ripstream >/dev/null 2>&1 && ok "service stopped" || true
   rm -f /etc/systemd/system/ripstream.service; systemctl daemon-reload 2>/dev/null || true
+  [ -f "$MUSIC_UNIT" ] && hint "Kept: the Google Drive mount (ripstream-music). Remove: systemctl disable --now ripstream-music; rm $MUSIC_UNIT"
   [ -f "$REPO/.env" ] && (cd "$REPO" && docker compose down >/dev/null 2>&1) && ok "containers removed" || true
   docker rm -f ripstream-cloudflared >/dev/null 2>&1 && ok "cloudflared removed" || true
   local n; n=$(cat "$ETC/cli-name" 2>/dev/null || true)
@@ -755,6 +862,10 @@ while [ $# -gt 0 ]; do
     --domain) S_DOMAIN=$2; shift ;;
     --public-url) S_PUBLIC_URL=$2; shift ;;
     --build-apk) S_BUILD_APK=$2; shift ;;
+    --storage) S_STORAGE=$2; shift ;;
+    --drive-remote) S_DRIVE_REMOTE=$2; shift ;;
+    --drive-cache) S_DRIVE_CACHE=$2; shift ;;
+    --drive-cache-size) S_DRIVE_CACHE_SIZE=$2; shift ;;
     -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
@@ -778,6 +889,12 @@ case "$S_QOBUZ_QUALITY" in hires|hires-96|flac|mp3-320) ;; *) die "--qobuz-quali
 case "$S_FORMAT" in flac|mp3|flac+mp3) ;; *) die "--format must be flac, mp3 or flac+mp3" ;; esac
 case "$S_FALLBACK" in yes|no) ;; *) die "--fallback must be yes or no" ;; esac
 case "$S_EXPOSE" in none|tailscale|cloudflare|nginx) ;; *) die "--expose must be none, tailscale, cloudflare or nginx" ;; esac
+case "$S_STORAGE" in local|drive) ;; *) die "--storage must be local or drive" ;; esac
+if [ "$S_STORAGE" = drive ]; then
+  for f in v_remote:S_DRIVE_REMOTE v_path:S_DRIVE_CACHE v_size:S_DRIVE_CACHE_SIZE; do
+    var=${f#*:}; msg=$(${f%%:*} "${!var}" 2>&1) || die "${var#S_}: $msg"
+  done
+fi
 
 if [ "$YES" = 1 ] || [ "$INTERACTIVE" = 0 ]; then
   [ "$S_MODE" = docker ] && [ "$S_DATA_DIR" = /var/lib/ripstream ] && S_DATA_DIR="$REPO/data/ripstream"
@@ -798,6 +915,7 @@ else
 fi
 
 save_settings
+setup_storage
 if [ "$S_MODE" = docker ]; then install_docker; else install_native; fi
 install_cli
 setup_expose

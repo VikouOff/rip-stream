@@ -32,6 +32,8 @@ class AppState(private val context: Context) {
     var jobs by mutableStateOf<List<Job>>(emptyList())
     var active by mutableStateOf<Job?>(null)       // full detail (whole log) of the running job
     var freeBytes by mutableStateOf<Long?>(null)
+    /** The server keeps the music on Google Drive (else on its own disk). */
+    var onDrive by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var pendingInput by mutableStateOf("")        // a shared link waiting for confirmation
     var expanded by mutableStateOf<Job?>(null)     // job opened in the history, with its full log
@@ -56,7 +58,7 @@ class AppState(private val context: Context) {
             jobs = api.jobs()
             val running = jobs.firstOrNull { it.status == "running" } ?: jobs.firstOrNull { it.isActive }
             active = running?.let { api.job(it.id) }
-            if (freeBytes == null) freeBytes = api.storageFreeBytes()
+            if (freeBytes == null) api.storage().let { (free, drive) -> freeBytes = free; onDrive = drive }
             if (sources.isEmpty()) refreshSources()
             error = null
         } catch (e: ApiException) {
@@ -276,7 +278,7 @@ class AppState(private val context: Context) {
     fun signOut() {
         prefs.signOut()
         connected = false
-        jobs = emptyList(); active = null; freeBytes = null; sources = emptyList()
+        jobs = emptyList(); active = null; freeBytes = null; onDrive = false; sources = emptyList()
         lidarrRoots = emptyList(); lidarrVersion = ""
         online.vikou.ripstream.lidarr.LidarrWatchWorker.stop(context)
     }

@@ -179,7 +179,9 @@ class Api(private val prefs: Prefs) {
 
     suspend fun job(id: String): Job = Job.from(JSONObject(authed("GET", "/api/jobs/$id")))
 
-    suspend fun storageFreeBytes(): Long = JSONObject(authed("GET", "/api/storage")).optLong("free")
+    /** Free bytes where the music is kept, and whether that's Google Drive (docs/STORAGE.md). */
+    suspend fun storage(): Pair<Long, Boolean> =
+        JSONObject(authed("GET", "/api/storage")).let { it.optLong("free") to (it.optString("storage") == "drive") }
 
     private suspend fun authed(method: String, path: String, body: String? = null): String {
         if (prefs.token.isBlank()) relogin("")

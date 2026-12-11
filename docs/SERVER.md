@@ -29,7 +29,9 @@ environment. Restart after changes.
 | `QOBUZ_QUALITY` | from the streamrip config | Qobuz: 1 = MP3 320, 2 = FLAC 16/44.1, 3 = 24/96, 4 = 24/192 |
 | `DEFAULT_FORMAT` | `flac+mp3` | Format for jobs that don't name one: `flac` (FLAC only), `mp3` (MP3 320 only), `flac+mp3` (FLAC, else MP3). [SOURCES.md](SOURCES.md#format-flac-only-mp3-only-flac--mp3) |
 | `FALLBACK` | `1` | `1`: songs missing on the job's source are looked for on the user's other sources, then YouTube, SoundCloud. `0`: never |
-| `MIN_FREE_MB` | `300` | A job doesn't start with less free space (MB) in `MUSIC_DIR`. Files cut short by a full disk are deleted either way |
+| `MIN_FREE_MB` | `300` | A job doesn't start with less free space (MB) in `MUSIC_DIR` (and, on Google Drive, on the cache disk). Files cut short by a full disk are deleted either way |
+| `STORAGE` | `local` | `drive` when `MUSIC_DIR` is an rclone mount of Google Drive: free space is checked on Drive and the cache disk, and Navidrome is asked to scan after each job ([STORAGE.md](STORAGE.md)) |
+| `DRIVE_CACHE_DIR` | | With `STORAGE=drive`: rclone's cache folder |
 | `YTDLP_COOKIES` | empty | `cookies.txt` from a browser logged in to YouTube, used by yt-dlp when the file exists (gets past YouTube's "confirm you're not a bot" on servers). [TROUBLESHOOTING.md](TROUBLESHOOTING.md#sources) |
 | `YTDLP_TIMEOUT` | `300` | Seconds one YouTube / SoundCloud song may take before it's given up (a stuck download no longer blocks the job) |
 | `DEFAULT_SOURCE` | `deezer` | Source for jobs that don't name one (`deezer`, `qobuz`, `tidal`, `youtube`, `soundcloud`). If it isn't available for a user, their first available source is used |

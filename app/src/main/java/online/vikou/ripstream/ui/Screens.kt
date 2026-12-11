@@ -291,7 +291,13 @@ fun HomeScreen(state: AppState) {
 
             state.freeBytes?.let { free ->
                 Spacer(Modifier.height(28.dp))
-                T("${free / 1_073_741_824} GB free on ${if (state.lidarrMode) "Lidarr's disk" else "the server"}",
+                val where = when {
+                    state.lidarrMode -> "Lidarr's disk"
+                    state.onDrive -> "Google Drive"
+                    else -> "the server"
+                }
+                val size = if (free >= 1L shl 40) "%.1f TB".format(free / 1_099_511_627_776.0) else "${free / 1_073_741_824} GB"
+                T("$size free on $where",
                     Type.small.copy(fontSize = 12.sp), P.muted)
             }
         }

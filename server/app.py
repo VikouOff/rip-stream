@@ -57,6 +57,12 @@ NAVIDROME_DB = os.environ.get("NAVIDROME_DB", "/var/lib/navidrome/data/navidrome
 APK_PATH = os.environ.get("APK_PATH", "/opt/streamrip-web/dist/rip-stream.apk")
 # How close a title/artist must be to accept a Deezer match (0-1).
 MIN_MATCH_SCORE = float(os.environ.get("MIN_MATCH_SCORE", "0.55"))
+# Where the music lives: "local" (a folder on this server) or "drive" (MUSIC_DIR is an
+# rclone mount of Google Drive; docs/STORAGE.md). With "drive", new files are written
+# to rclone's cache on this disk (DRIVE_CACHE_DIR) and uploaded in the background, and
+# Navidrome is told to rescan (its file watcher doesn't see changes on a mount).
+STORAGE = "drive" if os.environ.get("STORAGE", "local").strip().lower() == "drive" else "local"
+DRIVE_CACHE_DIR = os.environ.get("DRIVE_CACHE_DIR", "").strip()
 # A job doesn't start with less free space than this in MUSIC_DIR (MB).
 MIN_FREE_MB = int(os.environ.get("MIN_FREE_MB", "300") or 0)
 # Deezer download quality: 2 = FLAC, 1 = MP3 320, 0 = MP3 128 (empty = keep config).
@@ -659,14 +665,40 @@ async def run_rip_file(urls, send, config_path: str = None):
 # ============================================================
 # Navidrome rescan trigger
 # ============================================================
-async def trigger_navidrome_rescan(ws):
-    """Le watcher Navidrome detecte automatiquement les nouveaux fichiers.
-    On touche juste le dossier pour etre sur que l'inotify reactisse."""
+def navidrome_start_scan(session) -> str:
+    """Ask Navidrome to scan now (Subsonic startScan) with the login of this session.
+    Returns "" when it started, else why not (startScan needs a Navidrome admin)."""
+    auth = (session or {}).get("nd_auth")
+    if not auth:
+        return "no Navidrome login in this session"
+    try:
+        r = requests.get(f"{session['navidrome_url']}/rest/startScan.view", params={
+            "u": session["user"], "t": auth[1], "s": auth[0], "v": "1.16.1",
+            "c": "streamrip-web", "f": "json"}, timeout=10)
+        resp = r.json().get("subsonic-response", {})
+        if resp.get("status") == "ok":
+            return ""
+        return resp.get("error", {}).get("message", "refused")
+    except Exception as e:
+        return str(e)
+
+
+async def trigger_navidrome_rescan(ws, session=None):
+    """Local folder: Navidrome's watcher sees the new files (touching the folder helps
+    inotify). Drive: a mount has no file events, so ask Navidrome to scan."""
     try:
         subprocess.run(["touch", MUSIC_DIR], check=False)
+    except Exception:
+        pass
+    if STORAGE != "drive":
         await send_msg(ws, "info", "Navidrome rescan triggered (auto via watcher).")
-    except Exception as e:
-        await send_msg(ws, "info", f"Note: rescan auto uniquement ({e})")
+        return
+    why = await asyncio.get_event_loop().run_in_executor(
+        None, navidrome_start_scan, session)
+    if why:
+        await send_msg(ws, "info", f"New songs show up at Navidrome's next scheduled scan ({why}).")
+    else:
+        await send_msg(ws, "info", "Navidrome rescan started.")
 
 
 async def make_playlists_public(ws, expected_name=None, timeout=60):
@@ -1576,7 +1608,7 @@ async def handle_input(ws, session, user_input: str):
         await send_msg(ws, "success" if code == 0 else "error",
                        "DONE. Download complete." if code == 0 else f"Download failed (exit code {code})")
         if code == 0:
-            await trigger_navidrome_rescan(ws)
+            await trigger_navidrome_rescan(ws, session)
     elif url and "spotify.com" in url:
         await handle_spotify(ws, session, url)
     elif url and "deezer.com" in url:
@@ -1663,7 +1695,7 @@ async def handle_deezer_url(ws, session, url: str):
             Path(cfg).unlink(missing_ok=True)
         if code == 0:
             await send_msg(ws, "success", "Download complete.")
-            await trigger_navidrome_rescan(ws)
+            await trigger_navidrome_rescan(ws, session)
         else:
             await send_msg(ws, "error", f"Download failed (exit code {code})")
         return
@@ -1714,9 +1746,7 @@ async def handle_spotify(ws, session, spotify_url: str):
             await download_tracks_from_spotify(ws, session, meta["tracks"])
     elif mtype == "playlist":
         await send_msg(ws, "info", f"Playlist: {meta['name']} ({len(meta['tracks'])} tracks)")
-        import shutil as _shutil
-        _du = _shutil.disk_usage(MUSIC_DIR)
-        _free_gb = _du.free / (1024**3)
+        _free_gb = library_space()[0] / (1024**3)
         _total_sec = sum(t.get("duration", 0) for t in meta["tracks"])
         _est_gb = (_total_sec * FLAC_MB_PER_SEC) / 1024
         await send_msg(ws, "info", f"Estimated size: ~{_est_gb:.1f} GB | Free space: {_free_gb:.0f} GB")
@@ -1764,7 +1794,7 @@ async def rip_artist_by_name(ws, session, name: str, quiet_miss: bool = False) -
                                   log=lambda k, m: send_msg(ws, k, m), temp_config=True)
     await send_msg(ws, "success" if t["failed"] == 0 else "info",
         f"DONE. {t['completed']} downloaded, {t['failed']} failed.")
-    await trigger_navidrome_rescan(ws)
+    await trigger_navidrome_rescan(ws, session)
     return True
 
 
@@ -2297,12 +2327,29 @@ async def _download_on(ws, session, source: str, items, first: bool, total: int,
     return got
 
 
-def _disk_free_mb() -> float:
+def _statvfs_free(path: str) -> float:
+    """Free bytes where `path` lives (inf if it can't be read)."""
     try:
-        st = os.statvfs(MUSIC_DIR)
-        return st.f_bavail * st.f_frsize / 1e6
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize
     except OSError:
         return float("inf")
+
+
+def _disk_free_mb() -> float:
+    """Room left to write songs. On Drive that's the smaller of Drive's free space and
+    the disk holding rclone's cache, where each file waits until it's uploaded."""
+    free = _statvfs_free(MUSIC_DIR)
+    if STORAGE == "drive" and DRIVE_CACHE_DIR:
+        free = min(free, _statvfs_free(DRIVE_CACHE_DIR))
+    return free / 1e6
+
+
+def library_space() -> tuple:
+    """(free, total) bytes of the library: this disk, or the Google Drive account."""
+    import shutil as _sh
+    du = _sh.disk_usage(MUSIC_DIR)
+    return du.free, du.total
 
 
 def _looks_cut(path: str) -> bool:
@@ -2416,7 +2463,7 @@ async def download_tracks(ws, session, tracks, playlist_name=None):
     if playlist_name:
         safe, count = _write_m3u([f.rsplit(".", 1)[0] for f in files if f], playlist_name)
         await send_msg(ws, "success", f"Playlist created: {safe} ({count} tracks)")
-    await trigger_navidrome_rescan(ws)
+    await trigger_navidrome_rescan(ws, session)
     if safe:
         await make_playlists_public(ws, expected_name=safe)
 
@@ -2467,8 +2514,7 @@ async def deezer_url_tracks(ws, session, url: str):
         tracks = [{"name": t["name"], "artists": [t["artist"]], "isrc": "", "duration": t["duration"],
                    "dz_id": t["id"]} for t in pl]
         await send_msg(ws, "info", f"Playlist: {name} ({len(tracks)} tracks)")
-        import shutil as _shutil
-        free_gb = _shutil.disk_usage(MUSIC_DIR).free / 1024 ** 3
+        free_gb = library_space()[0] / 1024 ** 3
         est_gb = sum(t["duration"] for t in tracks) * FLAC_MB_PER_SEC / 1024
         await send_msg(ws, "info", f"Estimated size: ~{est_gb:.1f} GB | Free space: {free_gb:.0f} GB")
         if est_gb > free_gb:
@@ -2733,7 +2779,7 @@ async def download_track(ws, session, track):
         Path(cfg).unlink(missing_ok=True)
     if code == 0:
         await send_msg(ws, "success", "Download complete.")
-        await trigger_navidrome_rescan(ws)
+        await trigger_navidrome_rescan(ws, session)
     else:
         await send_msg(ws, "error", f"Download failed (exit code {code})")
 
@@ -2913,7 +2959,7 @@ async def _job_worker():
         task = asyncio.create_task(handle_input(
             sink, {"config_path": job["config_path"], "user": job["user"],
                    "source": job.get("source", "deezer"), "format": job.get("format"),
-                   "fallback": job.get("fallback")}, job["input"]))
+                   "fallback": job.get("fallback"), **job.get("_nd", {})}, job["input"]))
         job["_task"] = task
         try:
             await task
@@ -2994,6 +3040,8 @@ async def create_job(req: JobRequest, request: Request):
         "started": None, "finished": None,
         "public": req.public, "paused": False, "source": source,
         "format": fmt, "fallback": FALLBACK if req.fallback is None else req.fallback,
+        # Navidrome login for the scan after the job (kept in memory, never saved)
+        "_nd": {k: sess[k] for k in ("navidrome_url", "nd_auth") if k in sess},
     }
     JOBS[job["id"]] = job
     await JOB_QUEUE.put(job["id"])
@@ -3061,9 +3109,11 @@ def resume_job(job_id: str, request: Request):
 @app.get("/api/storage")
 def storage(request: Request):
     _session_from_request(request)
-    import shutil as _sh
-    du = _sh.disk_usage(MUSIC_DIR)
-    return {"free": du.free, "total": du.total}
+    free, total = library_space()
+    out = {"free": free, "total": total, "storage": STORAGE}
+    if STORAGE == "drive" and DRIVE_CACHE_DIR:
+        out["cache_free"] = int(min(_statvfs_free(DRIVE_CACHE_DIR), 2 ** 62))
+    return out
 
 
 # ============================================================
@@ -3133,9 +3183,13 @@ def api_login(req: LoginRequest):
     base = navidrome_url.rstrip("/")
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
+    nd_salt = secrets.token_hex(8)
     SESSIONS[token] = {
         "user": req.username,
         "navidrome_url": base,
+        # Subsonic salt + token (not the password), to start a Navidrome scan after a
+        # job when the library is on Drive.
+        "nd_auth": (nd_salt, hashlib.md5((req.password + nd_salt).encode()).hexdigest()),
         "navidrome_host": urllib.parse.urlparse(base).hostname or base,
         "config_path": config_path,
         "ts": time.time(),
