@@ -476,7 +476,7 @@ install_native() {
 
   step "Program files ($S_PREFIX)"
   mkdir -p "$S_PREFIX/server" "$S_PREFIX/dist" "$ETC" "$S_DATA_DIR" "$S_MUSIC_ROOT/FLAC"
-  cp -r "$REPO/server/app.py" "$REPO/server/accounts.py" "$REPO/server/static" "$S_PREFIX/server/"
+  cp -r "$REPO/server/app.py" "$REPO/server/accounts.py" "$REPO/server/media_sources.py" "$REPO/server/static" "$S_PREFIX/server/"
   [ -x "$S_PREFIX/venv/bin/python" ] || python3 -m venv "$S_PREFIX/venv"
   "$S_PREFIX/venv/bin/pip" install -q --upgrade pip
   "$S_PREFIX/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"

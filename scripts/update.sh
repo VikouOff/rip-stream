@@ -11,7 +11,7 @@ if [ "${1:-}" = "--docker" ]; then
 fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 P=/opt/ripstream
-cp -r "$REPO/server/app.py" "$REPO/server/static" "$P/server/"
+cp -r "$REPO/server/app.py" "$REPO/server/accounts.py" "$REPO/server/media_sources.py" "$REPO/server/static" "$P/server/"
 install -m 755 "$REPO/server/install" "$P/server/ripstream-cli"   # wrapper keeps its name
 "$P/venv/bin/pip" install -q -r "$REPO/server/requirements.txt"
 # yt-dlp breaks often when sites change: always take the newest one.

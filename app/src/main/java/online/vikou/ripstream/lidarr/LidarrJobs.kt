@@ -46,6 +46,7 @@ data class LJob(
     val plSynced: Double = 0.0,
     val plError: String = "",
     val doneAt: Double = 0.0,      // last time Lidarr brought new tracks
+    val site: String = "",         // shared videos: where the song came from ("TikTok post")
 ) {
     val plCount get() = songIds.count { it.isNotEmpty() }
 
@@ -57,7 +58,7 @@ data class LJob(
         .put("missing", JSONArray(missing)).put("created", created).put("notified", notified)
         .put("songs", JSONArray(songs.map { JSONObject().put("t", it.title).put("a", it.artist).put("al", it.album) }))
         .put("songIds", JSONArray(songIds)).put("playlistId", playlistId).put("plDone", plDone)
-        .put("plSynced", plSynced).put("plError", plError).put("doneAt", doneAt)
+        .put("plSynced", plSynced).put("plError", plError).put("doneAt", doneAt).put("site", site)
 
     /** Same shape as a server job, so the Home / Queue screens show both. */
     fun toJob(): Job {
@@ -74,7 +75,7 @@ data class LJob(
             else -> "To also get the playlist: Settings → Playlists"
         }
         return Job(id, input, if (status == "wanted") "wanted" else status, kind, title, total, done, current,
-            listOf(summary, pl).filter { it.isNotBlank() }.joinToString("\n"), "", error, log, created, false, "lidarr")
+            listOf(summary, pl).filter { it.isNotBlank() }.joinToString("\n"), "", error, log, created, false, "lidarr", site)
     }
 
     companion object {
@@ -88,7 +89,7 @@ data class LJob(
                 o.optJSONArray("songs").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }
                     .map { Song(it.optString("t"), it.optString("a"), it.optString("al")) } },
                 strs(o.optJSONArray("songIds")), o.optString("playlistId"), o.optInt("plDone", -1),
-                o.optDouble("plSynced", 0.0), o.optString("plError"), o.optDouble("doneAt", 0.0))
+                o.optDouble("plSynced", 0.0), o.optString("plError"), o.optDouble("doneAt", 0.0), o.optString("site"))
         }
     }
 }
@@ -120,7 +121,8 @@ object LidarrJobs {
         try {
             set(job.copy(current = "Reading the link…"))
             val music = LinkResolver.resolve(job.input)
-            set(job.copy(kind = music.kind, title = music.label, current = "Looking it up in Lidarr…"))
+            val site = (music as? Music.Track)?.from.orEmpty()
+            set(job.copy(kind = music.kind, title = music.label, site = site, current = "Looking it up in Lidarr…"))
             when (music) {
                 is Music.Artist -> {
                     val a = lidarr.findArtist(music.name, music.mbid)
@@ -141,7 +143,9 @@ object LidarrJobs {
                         ?: throw ResolveException("Couldn't find which album “${music.song.title}” is on")
                     val al = lidarr.findAlbum(album, artist)
                         ?: throw ResolveException("The album “$album” by $artist isn't in Lidarr's catalogue (MusicBrainz)")
-                    set(job.copy(title = albumLabel(al), kind = "album", current = "Adding the album with “${music.song.title}”…"))
+                    // A song from a video keeps its name: the queue shows "Espresso by Sabrina Carpenter · TikTok post".
+                    set(job.copy(title = if (music.from.isNotBlank()) music.label else albumLabel(al), kind = "album",
+                        current = "Adding the album with “${music.song.title}”…"))
                     val id = lidarr.addAlbum(al)
                     set(job.copy(albumIds = listOf(id), status = "wanted", current = "",
                         summary = "Lidarr downloads whole albums: added the one with “${music.song.title}”"))
@@ -170,6 +174,11 @@ object LidarrJobs {
                 }
             }
             return refreshOne(c, lidarr, job.id) ?: job
+        } catch (e: MediaSources.NoSong) {
+            // A video without a song (original sound, or the site doesn't say): done, with the reason.
+            set(job.copy(status = "done", kind = "video", title = e.result.from, site = e.result.from,
+                current = "", summary = e.result.reason))
+            return job
         } catch (e: Exception) {
             val msg = when (e) {
                 is Net.HttpException -> if (e.code == 401) "Lidarr refused the API key" else "Lidarr: ${e.message}"

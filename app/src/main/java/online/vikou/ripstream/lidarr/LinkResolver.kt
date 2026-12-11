@@ -10,7 +10,8 @@ data class Song(val title: String, val artist: String, val album: String = "")
 /** What a shared link or text points to. Lidarr works with artists and albums. */
 sealed class Music {
     abstract val label: String
-    data class Track(val song: Song) : Music() { override val label get() = if (song.artist.isBlank()) song.title else "${song.title} by ${song.artist}" }
+    /** [from]: the video post the song was read from ("TikTok post"), for shared videos. */
+    data class Track(val song: Song, val from: String = "") : Music() { override val label get() = if (song.artist.isBlank()) song.title else "${song.title} by ${song.artist}" }
     data class Album(val title: String, val artist: String, val mbid: String = "") : Music() { override val label get() = "$title by $artist" }
     data class Artist(val name: String, val mbid: String = "") : Music() { override val label get() = name }
     data class Playlist(val name: String, val songs: List<Song>) : Music() { override val label get() = name }
@@ -23,7 +24,8 @@ class ResolveException(message: String) : Exception(message)
  * Reads a shared link (or "Artist - Title" text) on the phone, without the Rip
  * Stream server. Same apps as the server: Spotify, Deezer, Apple Music, Tidal,
  * Qobuz, YouTube (Music), SoundCloud, Bandcamp, Shazam, Last.fm, Amazon Music
- * (share text), MusicBrainz, Genius, song.link. Blocking: call from IO.
+ * (share text), MusicBrainz, Genius, song.link, and video posts (TikTok, Instagram,
+ * YouTube Shorts, Facebook... see [MediaSources]). Blocking: call from IO.
  */
 object LinkResolver {
     private val URL_RE = Regex("""https?://[^\s<>"']+""")
@@ -42,6 +44,13 @@ object LinkResolver {
             ?: return fromText(text)
         val around = URL_RE.replace(text, "").trim(' ', '\n', '-', '–', ':')
         if (SHORT.any { host(url).let { h -> h == it || h.endsWith(".$it") } }) url = Net.finalUrl(url)
+        if (MediaSources.isShortLink(url)) url = MediaSources.expand(url)
+        if (MediaSources.platformOf(url) != null) {
+            // A video (TikTok, Reels, Shorts...): the song the platform says is in it.
+            val r = MediaSources.findSong(url)
+            if (!r.found) throw MediaSources.NoSong(r)
+            return Music.Track(Song(r.title, r.artist, r.album), r.from)
+        }
         url = url.replace(Regex("spotify\\.com/(intl-\\w+/|embed/)"), "spotify.com/")
         if (ODESLI.any { host(url).endsWith(it) }) url = odesli(url)
         if (PODCAST.containsMatchIn(url)) throw ResolveException("That's a podcast, not music.")

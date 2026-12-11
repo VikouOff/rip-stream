@@ -1,0 +1,10 @@
+# fixture	parser	video id	expected (song:<artist> - <title> | original:<title> | nosong)
+tiktok-song.html	tiktok		song:Sabrina Carpenter - Espresso
+tiktok-original.html	tiktok		original:原聲 - 王宣
+youtube-song.html	youtube		song:Rema - Calm Down
+youtube-nosong.html	youtube		nosong
+instagram-song.json	instagram		song:ADÉLA - Nicole Kidman
+instagram-original.json	instagram		original:DROP IT LIKE ITS HOT x STAYIN ALIVE (ALTÉGO MIX)
+facebook-song.html	facebook	1161564823070427	song:Sabrina Carpenter - Espresso
+facebook-original.html	facebook	2046555732671962	original:Original audio
+facebook-notrack.html	facebook	313609390945775	nosong

@@ -19,12 +19,15 @@ rip-stream https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
 rip-stream https://music.apple.com/fr/album/discovery/697194953
 rip-stream https://www.youtube.com/watch?v=FGBhQbmPwH8
 rip-stream "Daft Punk - One More Time"
+rip-stream https://vm.tiktok.com/…      # a video: the song it uses (TikTok, Reels, Shorts…)
 rip-stream -s qobuz https://open.spotify.com/album/4m2880jivSbbyEGAKfITCa
 rip-stream --sources            # which sources your login can use
 rip-stream --tidal-login        # link a Tidal account
 ```
 
 It prints the job log live and exits with `0` when done, `1` if the job failed.
+A video with no song (original sound, or a site that names none) prints why and
+exits with `0`.
 **Ctrl‑C** cancels the job on the server (tracks already downloaded stay).
 
 ## Setup

@@ -28,6 +28,7 @@ data class Job(
     val created: Double,
     val paused: Boolean,
     val source: String,
+    val site: String = "",     // shared videos: the site the song was read from ("TikTok", "TikTok post")
 ) {
     val isActive get() = status == "queued" || status == "running"
 
@@ -59,6 +60,7 @@ data class Job(
                 created = o.optDouble("created"),
                 paused = o.optBoolean("paused"),
                 source = o.optString("source", "deezer"),
+                site = o.optString("site"),
             )
         }
     }

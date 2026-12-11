@@ -186,6 +186,11 @@ def write_session_config(token: str, arl: str) -> str:
     os.chmod(path, 0o600)
     return path
 
+import sys as _sys
+if str(Path(__file__).resolve().parent) not in _sys.path:
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_sources as MEDIA  # noqa: E402  "share any video, get the song"
+
 try:  # server-wide logins (scripts/setup.sh --accounts), see accounts.py
     import accounts as ACCOUNTS
 except ImportError:  # pragma: no cover
@@ -1342,10 +1347,48 @@ async def handle_any_url_or_text(ws, session, url: str, text: str):
     return False
 
 
+def _media_ytdlp(url: str):
+    """yt-dlp's metadata for a video post (no download). Only its track /
+    artist / album fields are used, never the video title or its audio."""
+    try:
+        out = subprocess.run(_ytdlp_cmd("-J", "--no-warnings", "--skip-download", url),
+                             capture_output=True, text=True, timeout=90)
+        return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
+    except Exception:
+        return None
+
+
+async def handle_media(ws, session, url: str):
+    """Short-video link (TikTok, Reels, Shorts...): download the song the
+    platform says is in the video. Never the video's own audio."""
+    loop = asyncio.get_event_loop()
+    platform = MEDIA.platform_of(url)
+    site = MEDIA.SITES.get(platform, ("this site", ""))[0]
+    job = CURRENT_JOB.get()
+    if job is not None:
+        job["site"] = site
+    await send_msg(ws, "info", f"Reading the song from this {site} video...")
+    info = await loop.run_in_executor(None, _media_ytdlp, url)
+    res = await loop.run_in_executor(None, MEDIA.find_song, url, info)
+    if not res["found"]:
+        if job is not None:
+            job["kind"], job["title"] = "video", f"{res['site']} {res['kind']}"
+        await send_msg(ws, "success", f"DONE. {res['reason']}.")
+        return
+    await send_msg(ws, "info", MEDIA.describe(res))
+    t = {"name": res["title"], "artists": [res["artist"]] if res["artist"] else [], "isrc": ""}
+    if res.get("album"):
+        t["album"] = res["album"]
+    await download_tracks_from_spotify(ws, session, [t])
+
+
 async def handle_any_url(ws, session, url: str):
     """Lien d'une autre plateforme que Spotify / Deezer."""
     loop = asyncio.get_event_loop()
     host = urllib.parse.urlparse(url).netloc.lower()
+    if MEDIA.platform_of(url):
+        await handle_media(ws, session, url)
+        return
     if "tidal.com" in host and await handle_tidal(ws, session, url):
         return
     if "qobuz.com" in host and await handle_qobuz(ws, session, url):
@@ -1500,6 +1543,8 @@ async def handle_input(ws, session, user_input: str):
     if url:
         loop = asyncio.get_event_loop()
         url = await loop.run_in_executor(None, resolve_short_link, url)
+        if MEDIA.is_short_link(url):  # vm.tiktok.com, t.co, redd.it, instagram /share/...
+            url = await loop.run_in_executor(None, MEDIA.expand, url)
         url = re.sub(r"spotify\.com/intl-[a-z]{2}/", "spotify.com/", url)
         url = re.sub(r"open\.spotify\.com/embed/", "open.spotify.com/", url)
         url = re.sub(r"^https?://(?:itunes|geo\.music)\.apple\.com/(\w\w/)?(album|artist|song|playlist)/([^/]+/)?id(\d+)",
@@ -2833,6 +2878,9 @@ class JobSink:
             if text.startswith(prefix) and not job.get("title"):
                 job["kind"] = kind
                 job["title"] = re.sub(r"\s*\(\d+ tracks\)$", "", text[len(prefix):])
+        m = re.match(r"Song from (.+?) (post|reel|video|Short|Spotlight|clip): (.+)$", text)
+        if m and not job.get("title"):
+            job["kind"], job["site"], job["title"] = "track", m.group(1), m.group(3)
         if text.startswith("Downloading: ") and not job.get("title"):
             job["title"] = text[len("Downloading: "):]
         if text.startswith("Playlist created: "):
@@ -2941,7 +2989,7 @@ async def create_job(req: JobRequest, request: Request):
         "id": secrets.token_hex(6), "input": text, "user": sess["user"],
         "config_path": sess["config_path"], "status": "queued",
         "kind": "", "title": "", "total": 0, "done": 0, "current": "",
-        "errors": 0, "summary": "", "playlist": "", "error": "",
+        "errors": 0, "summary": "", "playlist": "", "error": "", "site": "",
         "log": [], "created": time.time(), "updated": time.time(),
         "started": None, "finished": None,
         "public": req.public, "paused": False, "source": source,

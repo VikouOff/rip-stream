@@ -1,0 +1,20 @@
+{
+ "data": {
+  "xig_polaris_media": {
+   "__typename": "XIGPolarisVideoMedia",
+   "code": "Ddx35bfJUz1",
+   "if_not_gated_logged_out": {
+    "clips_metadata": {
+     "music_info": {
+      "music_asset_info": {
+       "title": "Nicole Kidman",
+       "display_artist": "ADÉLA",
+       "is_explicit": true
+      }
+     },
+     "original_sound_info": null
+    }
+   }
+  }
+ }
+}

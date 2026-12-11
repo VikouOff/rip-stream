@@ -12,6 +12,15 @@ So a Spotify playlist can be downloaded from Deezer, Qobuz, Tidal, YouTube or
 SoundCloud: each track is matched by title and artist on the chosen
 source. Tracks that can't be found are listed as **missing** at the end.
 
+**Videos are link sources too, never audio sources.** A shared TikTok,
+Instagram Reel, YouTube Short or Facebook Reel only gives the *name* of the
+song the platform attaches to it; that song is then downloaded from your
+source like any other track (same format, same fallback). The video's own
+audio is never saved as the song, and nothing is identified by listening: a
+post with an *original sound*, or from a site that names no song (Snapchat, X,
+Reddit, Twitch), ends with a message saying so. Details:
+[LINKS.md](LINKS.md#videos-share-a-video-get-its-song).
+
 ## Sources you can download from
 
 | Source | Quality | What you need | Cost |
@@ -162,6 +171,7 @@ on your chosen source), but their audio itself can't be downloaded:
 | **Amazon Music** | Widevine DRM. Share links work (the shared text is parsed). |
 | **YouTube Music Premium 256 kbps** | The higher-bitrate stream is DRM-protected; the free stream (above) is used. |
 | **Shazam, Last.fm** | Not streaming services: used only to identify the track. |
+| **TikTok, Instagram, Facebook, Snapchat, X, Reddit, Twitch** | Video audio isn't the song (and often an original sound): only the song *name* the platform gives is used, matched on your source. |
 | **Bandcamp** | Not a source. Buying gives you real FLAC downloads: drop them in the music folder. Bandcamp links are matched on your source. |
 
 Breaking DRM is illegal in most countries and isn't something this project does.

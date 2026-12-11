@@ -1,0 +1,20 @@
+{
+ "data": {
+  "xig_polaris_media": {
+   "__typename": "XIGPolarisVideoMedia",
+   "code": "DeiPlykhOoI",
+   "if_not_gated_logged_out": {
+    "clips_metadata": {
+     "music_info": null,
+     "original_sound_info": {
+      "original_audio_title": "DROP IT LIKE ITS HOT x STAYIN ALIVE (ALTÉGO MIX)",
+      "ig_artist": {
+       "username": "altego_music",
+       "id": "29766595781"
+      }
+     }
+    }
+   }
+  }
+ }
+}

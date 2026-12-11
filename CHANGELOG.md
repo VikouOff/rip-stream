@@ -4,6 +4,32 @@ APK downloads: [Releases](https://github.com/VikouOff/rip-stream/releases).
 Install a new APK over the old one, settings are kept. If you run a server,
 update it too: `git pull && sudo ./scripts/update.sh` ([SETUP.md](docs/SETUP.md#10-keep-it-up-to-date)).
 
+## 1.4: share a video, get its song
+
+- **Share a TikTok, Instagram Reel, YouTube Short or Facebook Reel** to Rip
+  Stream: the song the platform says the video uses is downloaded like any
+  shared song (your source, format, fallback, queue). The log and the queue say
+  where it came from: `Song from TikTok post: Sabrina Carpenter - Espresso`,
+  *From TikTok*.
+- Only what the platform shows next to the video is used: no audio recognition,
+  no login, no cookies, and the video's own audio is never saved as the song.
+- **Original sounds** ("original sound - …", *son original*, *Originalton*,
+  *原聲*… in more than 25 languages) and sites that never name a song
+  (Snapchat, X, Reddit, Twitch) end with a clear message instead of an error;
+  the queue shows *No song*.
+- Short and share links are followed: `vm.tiktok.com`, `vt.tiktok.com`,
+  `tiktok.com/t/`, `instagram.com/share/`, `facebook.com/share/r/`, `fb.watch`,
+  `t.co`, `redd.it`, `reddit.com/…/s/`, `snapchat.com/t/`.
+- **Lidarr mode** reads the same data on the phone and adds the album with the
+  song to Lidarr.
+- CLI: video links work the same (`rip-stream https://www.tiktok.com/@…/video/…`).
+- Tests: `tests/links-media.tsv` (a song, an original or no-data post and a short
+  link per platform, 30/30), saved platform data in `tests/media-fixtures` read
+  by both the server and the app tests. Platform table:
+  [docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song).
+- Server update: copy the new `server/media_sources.py` too (`scripts/update.sh`
+  and Docker do it). No new Python dependency.
+
 ## 1.3.1: fixes found by testing every case, speed benchmark
 
 Server:

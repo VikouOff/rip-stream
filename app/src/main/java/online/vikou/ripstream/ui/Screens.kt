@@ -229,7 +229,12 @@ private fun platformOf(text: String): String? {
         "youtu" to "YouTube", "music.apple" to "Apple Music", "tidal" to "Tidal",
         "soundcloud" to "SoundCloud", "bandcamp" to "Bandcamp", "shazam" to "Shazam",
         "qobuz" to "Qobuz", "amazon" to "Amazon Music",
-    ).firstOrNull { t.contains(it.first) }?.second ?: if (t.contains("http")) "Link" else null
+        "tiktok" to "TikTok", "instagram" to "Instagram", "instagr.am" to "Instagram",
+        "facebook" to "Facebook", "fb.watch" to "Facebook", "snapchat" to "Snapchat",
+        "twitter.com" to "X", "x.com/" to "X", "t.co/" to "X", "reddit" to "Reddit", "redd.it" to "Reddit",
+        "twitch.tv" to "Twitch",
+    ).let { l -> if ("youtube.com/shorts/" in t) listOf("youtube.com/shorts/" to "YouTube Shorts") + l else l }
+        .firstOrNull { t.contains(it.first) }?.second ?: if (t.contains("http")) "Link" else null
 }
 
 @Composable
@@ -330,13 +335,14 @@ private fun JobRow(j: Job) {
         Column(Modifier.weight(1f)) {
             T(j.label, Type.body, maxLines = 1)
             val sub = listOfNotNull(
-                platformOf(j.input),
-                j.kind.ifBlank { null }?.replaceFirstChar { it.uppercase() },
+                j.site.ifBlank { null }?.let { "From $it" } ?: platformOf(j.input),
+                j.kind.ifBlank { null }?.takeIf { j.site.isBlank() || it != "video" }?.replaceFirstChar { it.uppercase() },
                 when { j.paused -> "Paused"; j.status == "queued" -> "Waiting"
                     j.status == "running" -> if (j.source == "lidarr") "Downloading" else "Ripping"
                     j.status == "wanted" -> "Wanted in Lidarr"
                     j.status == "failed" -> "Failed"; j.status == "cancelled" -> "Cancelled"
-                    j.missing.isNotEmpty() -> "${j.missing.size} not found"; else -> null },
+                    j.missing.isNotEmpty() -> "${j.missing.size} not found"
+                    j.kind == "video" && j.status == "done" -> "No song"; else -> null },
             ).joinToString(" · ")
             T(sub, Type.small.copy(fontSize = 12.5.sp), P.muted, maxLines = 1)
         }
@@ -344,6 +350,7 @@ private fun JobRow(j: Job) {
         when {
             j.status == "failed" -> Dot(P.accent, 8.dp)
             j.status == "cancelled" -> T("—", Type.dots.copy(fontSize = 16.sp), P.muted)
+            j.kind == "video" && j.status == "done" -> T("—", Type.dots.copy(fontSize = 16.sp), P.muted)
             j.total > 0 -> T("${j.done}/${j.total}", Type.dots.copy(fontSize = 16.sp, letterSpacing = 0.sp))
             j.status == "done" -> T("OK", Type.dots.copy(fontSize = 16.sp))
             else -> Dot(P.muted, 8.dp)

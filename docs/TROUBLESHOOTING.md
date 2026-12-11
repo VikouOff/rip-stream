@@ -47,6 +47,29 @@ Start with the server log: `journalctl -u ripstream -e` (Docker:
 | "App not installed" when updating | The new APK is signed with another key (e.g. switching between the GitHub release and your own build). Use the same `release.jks` ([ANDROID.md](ANDROID.md#build)) or uninstall first |
 | Lidarr mode problems | See [LIDARR.md](LIDARR.md) (API key, URL base, playlists on Navidrome) |
 
+## Video links (TikTok, Instagram, Shorts…)
+
+Rip Stream downloads the song **the platform names** for a video; it doesn't
+listen to the video.
+
+| Platform | Gives the song? |
+|---|---|
+| TikTok | ✓ (says when it's an *original sound*) |
+| Instagram Reels / posts | ✓ library music; *Original audio* = no song |
+| YouTube Shorts | ✓ when YouTube shows a *Music* section under the Short |
+| Facebook Reels | ✓ library music; *Original audio* = no song |
+| Snapchat, X / Twitter, Reddit, Twitch | ✗ they never name the song |
+
+| Symptom | Fix |
+|---|---|
+| `This TikTok post uses an original sound, no song to download` | The creator used their own audio (or a sound they named themselves). There's no song to fetch: if you know it, type `Artist - Title` |
+| `X doesn't say which song is in this video…` (Snapchat, Reddit, Twitch too) | Those sites don't attach a song to videos. Type `Artist - Title` |
+| `This YouTube Short doesn't say which song it uses` | Only Shorts with a *Music* section under them name their song |
+| `Couldn't read the song from this Instagram reel: it may be private or deleted…` | Private or deleted post, or the site refused the request for a while. Check the post opens in a private browser window; try again later |
+| A TikTok gives a special version | TikTok names the exact sound the creator picked (e.g. *Espresso - Double Shot Version*), and that version is what's looked for |
+| Lidarr mode: `Lidarr: Search for '…' failed. Invalid response received from LidarrAPI` | Lidarr's own metadata service failed for that album name; the song was read fine. Try again later |
+| Rip Stream not in TikTok's / Instagram's share menu | Tap **More** (or *Share to…*) at the end of the row; or **Copy link** and paste it in the app |
+
 ## Sources
 
 | Symptom | Fix |

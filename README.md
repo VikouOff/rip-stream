@@ -9,6 +9,12 @@ builds the playlist, and your phone tells you when it's ready. A song your
 source doesn't have is looked for on your other sources, then YouTube; you pick
 **FLAC only**, **MP3 only** or **FLAC + MP3**.
 
+**Share a video, get its song.** A TikTok, Instagram Reel, YouTube Short or
+Facebook Reel names the song it uses: share the video to Rip Stream and that
+song is downloaded like any other. No audio recognition: only what the platform
+itself says, and an "original sound" is never downloaded as a song
+([docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song)).
+
 **Already run Lidarr?** Install the APK, pick **Lidarr** on the first screen,
 paste your Lidarr address and API key: no Rip Stream server needed. Shared
 links are added to Lidarr, which downloads them, and shared playlists are rebuilt on
@@ -136,6 +142,7 @@ paste the link). Every cell below was tested with real links, see
 | song.link / album.link (Odesli) | ✓ | ✓ | | ✓ |
 | Music videos (Tidal, Apple Music, YouTube) | ✓ the song | | | |
 | Typed text: `Artist - Title` or `Title by Artist` (any dash, quotes ok) | ✓ | | | |
+| Videos: TikTok, Instagram, YouTube Shorts, Facebook Reels ⁵ | ✓ the song the post uses | | | |
 
 What you get for each:
 
@@ -155,9 +162,15 @@ title on your source instead.
 ⁴ Amazon only shows playlist contents to signed-in Amazon users, so they can't
 be read. Share the songs or albums instead, or the same playlist from Spotify
 or Deezer.
+⁵ The song the platform attaches to the post (TikTok sound, Shorts "Music"
+section, Reel audio). A post with an *original sound* has no song: the job ends
+with "This TikTok post uses an original sound, no song to download". Snapchat,
+X, Reddit and Twitch don't say which song is in a video, and Rip Stream tells
+you so. Table: [docs/LINKS.md](docs/LINKS.md#videos-share-a-video-get-its-song).
 
 Short links (`spotify.link`, `deezer.page.link`, `link.deezer.com`, `tidal.link`,
-`on.soundcloud.com`, `shz.am`, `amzn.to`, `lnk.to`…) are followed
+`on.soundcloud.com`, `shz.am`, `amzn.to`, `lnk.to`, `vm.tiktok.com`,
+`instagram.com/share/…`, `facebook.com/share/r/…`, `t.co`, `redd.it`…) are followed
 automatically, and the text apps add around a link ("Check out … on Amazon
 Music") is fine.
 
@@ -194,6 +207,7 @@ app/                     Android app (Kotlin, Jetpack Compose)        → docs/A
 server/
   app.py                 the server (FastAPI): link resolution, sources + fallback, job queue, API
   accounts.py            server-wide logins (Deezer, Qobuz, Tidal, Spotify) → docs/SOURCES.md
+  media_sources.py       video links: the song TikTok / Instagram / Shorts / Facebook attach to a post → docs/LINKS.md
   static/                small web UI served at /
   install                CLI; you pick its name at setup (rip-stream, rip, install…) → docs/CLI.md
   requirements.txt       Python dependencies (pinned)
@@ -213,6 +227,9 @@ scripts/
   update.sh              update after git pull
 tests/
   links.tsv, links-extra.tsv      every app × link type used by the link tests → docs/LINKS.md
+  links-media.tsv        video links (song / original sound / no data, short links per platform)
+  media-fixtures/        saved platform data + expected results, read by both test suites below
+  test_media_sources.py  offline test of the video readers (the app's MediaSourcesTest reads the same files)
   linktest.py            dry run of those links through the server (downloads nothing)
   bench.py               speed benchmark (end to end, or matching only) → docs/BENCHMARK.md
 assets/icon.svg          app icon

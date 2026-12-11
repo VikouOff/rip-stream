@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py accounts.py docker-entrypoint.sh ./
+COPY app.py accounts.py media_sources.py docker-entrypoint.sh ./
 COPY static ./static
 COPY config ./config
 ENV RIPSTREAM_VENV_BIN=/usr/local/bin \

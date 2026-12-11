@@ -58,7 +58,8 @@ that user's ARL. Settings worth knowing:
 
 1. **Clean up**: extract the URL from shared text ("Listen to X on Spotify:
    https://…"), expand short links (`spotify.link`, `deezer.page.link`,
-   `youtu.be`, `on.soundcloud.com`, `tidal.link`, `amzn.to`, `shz.am`, `lnk.to`…), drop Spotify's
+   `youtu.be`, `on.soundcloud.com`, `tidal.link`, `amzn.to`, `shz.am`, `lnk.to`,
+   `vm.tiktok.com`, `instagram.com/share/`, `facebook.com/share/`, `t.co`, `redd.it`…), drop Spotify's
    `intl-xx/` prefix, turn `spotify:track:…` URIs into links.
 2. **Read the source**:
 
@@ -72,7 +73,19 @@ that user's ARL. Settings worth knowing:
    | YouTube, YouTube Music, SoundCloud, Bandcamp | `yt-dlp --flat-playlist` (metadata only, nothing downloaded from them) |
    | Last.fm | URL structure (`/music/Artist/Album/Track`) |
    | Shazam, Amazon Music, plain text | "Title by Artist" / "Artist - Title" from the page or shared text |
+   | Videos: TikTok, Instagram, YouTube Shorts, Facebook, Snapchat, X, Reddit, Twitch | `media_sources.py`: yt-dlp's `track`/`artist` fields, then the platform's own post data (below) |
    | Anything else | schema.org `ld+json`, then `og:` tags of the page |
+
+   **Videos** (`media_sources.py`): only the song the platform attaches to the
+   post is used, never the video title or its audio, and there's no audio
+   recognition. TikTok: the post page's `__UNIVERSAL_DATA_FOR_REHYDRATION__`
+   (`music`: title, author, album, `original`); YouTube Shorts: the watch
+   page's "Music" section (`videoAttributeViewModel`); Instagram: the public
+   GraphQL post query (`music_asset_info` or `original_sound_info`); Facebook:
+   the reel page's `soundtrack_info` / `track_title`. "Original sound" and its
+   translations mean no song: the job ends with that message instead of an
+   error. The song then goes through steps 3–7 like a shared track. The
+   Android app's Lidarr mode does the same in `lidarr/MediaSources.kt`.
 
 3. **Match on the job's source** (Deezer, Qobuz, Tidal, YouTube or
    SoundCloud): by ISRC/UPC when known, otherwise a fuzzy search on
@@ -161,6 +174,8 @@ curl -s localhost:5050/api/jobs -H "authorization: Bearer $TOKEN" \
 | File | Role |
 |---|---|
 | `server/app.py` | Everything: config, link resolvers, Deezer matching, `rip` runner, job queue, HTTP/WebSocket API |
+| `server/media_sources.py` | Video links: reads the song TikTok, Instagram, YouTube Shorts and Facebook attach to a post (Snapchat, X, Reddit, Twitch: "no song data") |
+| `server/accounts.py` | Server-wide logins ([SOURCES.md](SOURCES.md#server-accounts)) |
 | `server/static/index.html`, `app.js`, `style.css` | Web terminal UI at `/` (interactive search, pick results) |
 | `server/install` | CLI ([CLI.md](CLI.md)) |
 | `server/requirements.txt` | Pinned Python dependencies |
@@ -180,7 +195,7 @@ curl -s localhost:5050/api/jobs -H "authorization: Bearer $TOKEN" \
 
 | Path | |
 |---|---|
-| `/opt/ripstream/server/` | `app.py`, `static/`, `ripstream-cli` |
+| `/opt/ripstream/server/` | `app.py`, `accounts.py`, `media_sources.py`, `static/`, `ripstream-cli` |
 | `/opt/ripstream/venv/` | Python virtualenv (`rip`, `yt-dlp`, `uvicorn`) |
 | `/opt/ripstream/dist/rip-stream.apk` | APK served to phones |
 | `/etc/ripstream/ripstream.env` | settings and Spotify keys (600) |

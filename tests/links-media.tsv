@@ -1,0 +1,32 @@
+# Video links: label<TAB>expect<TAB>link (see tests/linktest.py). Public posts only.
+# Song data comes from the platform itself (TikTok sound, Shorts Music section, reel audio).
+tiktok song	song:Sabrina Carpenter - Espresso	https://www.tiktok.com/@teamsabrina/video/7369238555878657326
+tiktok song 2	song:Espresso	https://www.tiktok.com/@sabrinacarpenter/video/7358890779454098731
+tiktok original (sonido original)	original	https://www.tiktok.com/@sabrinacarpenter/video/7427185075172691246
+tiktok original (原聲)	original	https://www.tiktok.com/@minami.0819/video/7326512624374467848
+tiktok original (original sound)	original	https://www.tiktok.com/@officialoriginal25/video/7609141120315985172
+tiktok short link (vt.tiktok.com)	original	https://vt.tiktok.com/ZS6Jo6kvW/
+tiktok share text	song:Sabrina Carpenter - Espresso	Check out this video! https://www.tiktok.com/@teamsabrina/video/7369238555878657326?is_from_webapp=1&sender_device=pc
+youtube short song	song:Rema - Calm Down	https://www.youtube.com/shorts/pwabL95B1Do
+youtube short song 2	song:GG EZ	https://www.youtube.com/shorts/cqP4Za2hwUk
+youtube short share link (?si=)	song:Rema - Calm Down	https://youtube.com/shorts/pwabL95B1Do?si=AbCdEfGh12345678
+youtube short mobile	song:Rema - Calm Down	https://m.youtube.com/shorts/pwabL95B1Do
+instagram reel song	song:ADÉLA - Nicole Kidman	https://www.instagram.com/reel/Ddx35bfJUz1/
+instagram reel song 2	song:Manolo Escobar	https://www.instagram.com/reel/Df2haoYvOlC/?igsh=MWQ1ZGUxMzBkMA==
+instagram reel original	original	https://www.instagram.com/reel/DeiPlykhOoI/
+instagram share link (song)	song:SEREBRO	https://www.instagram.com/share/BAUhb3UAa6
+instagram share link (original)	original	https://www.instagram.com/share/BAKIxXxZ2F
+facebook reel song	song:Sabrina Carpenter - Espresso	https://www.facebook.com/reel/1161564823070427
+facebook reel original	original	https://www.facebook.com/reel/2046555732671962
+facebook reel no track	nosong	https://www.facebook.com/reel/313609390945775
+facebook share link (song)	song:The Ting Tings	https://www.facebook.com/share/r/1EbYfYfqfc/?mibextid=wwXIfr
+facebook share link (original)	original	https://www.facebook.com/share/r/12JrZZwrRJ5/
+snapchat spotlight	nosong	https://www.snapchat.com/@snapchat/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYdGpqdGdkeWljAaEwfS4eAaEwettJAAAAAQ
+snapchat spotlight 2	nosong	https://www.snapchat.com/@cierratwilliams/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYd3R1cWtjdW1hAZ1FlMiGAZ1FlMgfAAAAAw
+snapchat short link	nosong	https://snapchat.com/t/3s9chuZO
+x post	nosong	https://x.com/stpatsfc/status/1690326382864117762?s=46
+twitter post	nosong	https://twitter.com/bryanalvarez/status/716892368188780548
+reddit post	nosong	https://reddit.com/r/baseball/comments/2ypj5v/well_lets_try_this_my_name_is_steven_brault_im_a/
+reddit short link	nosong	https://redd.it/40cjk3
+reddit video	nosong	https://v.redd.it/jmolv6q4z4291
+twitch clip	nosong	https://clips.twitch.tv/ArbitraryCooperativeBottlePJSalt

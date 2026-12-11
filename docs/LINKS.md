@@ -174,6 +174,71 @@ On top of the dry run, real files were downloaded and checked (then deleted):
 
 Qobuz and Tidal downloads need a paid account, see [SOURCES.md](SOURCES.md).
 
+## Videos: share a video, get its song
+
+Share a TikTok, an Instagram Reel or post, a YouTube Short, a Facebook Reel (or
+a Snapchat Spotlight, an X / Reddit post, a Twitch clip) and Rip Stream
+downloads **the song the platform says is in it**, with your usual source,
+format and fallback. Nothing is listened to (no audio recognition, no
+fingerprinting, no paid API) and no login or cookie is used: only the public
+data the platform shows next to the video ("♫ Espresso · Sabrina Carpenter").
+The video's own audio is never downloaded as if it were the song.
+
+| Platform | Gives the song? | Read from | Short links |
+|---|---|---|---|
+| **TikTok** | ✓ title, artist, album; says when it's an *original sound* | the post page's data (+ yt-dlp) | `vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…` |
+| **Instagram** Reels / posts | ✓ when the music comes from Instagram's library; *Original audio* = no song | Instagram's public post query | `instagram.com/share/…` |
+| **YouTube Shorts** | ✓ when YouTube shows a *Music* section under the Short | the watch page | `youtube.com/shorts/…?si=`, `m.youtube.com` |
+| **Facebook** Reels | ✓ for library music; *Original audio* = no song | the reel page | `facebook.com/share/r/…`, `/share/v/…`, `fb.watch` |
+| **Snapchat** Spotlight | ✗ the page doesn't name the sound | – | `snapchat.com/t/…` |
+| **X / Twitter** | ✗ no song attached to posts | – | `t.co` |
+| **Reddit** | ✗ no song attached to posts | – | `redd.it`, `reddit.com/r/…/s/…`, `v.redd.it` |
+| **Twitch** clips | ✗ no song attached to clips | – | – |
+
+What you see:
+
+- Song found: `Song from TikTok post: Sabrina Carpenter - Espresso`, then the
+  usual matching and download. The queue shows the song with *From TikTok*.
+- Original sound: `This TikTok post uses an original sound, no song to download
+  (original sound - …)`. The job ends normally (no error); the queue shows
+  *No song*. "Original sound" is recognised in more than 25 languages (*son original*,
+  *sonido original*, *Originalton*, *原聲*, *オリジナル楽曲*…).
+- No data: `X doesn't say which song is in this video, so there's no song to
+  download`.
+- Private, deleted or blocked: `Couldn't read the song from this Instagram
+  reel: it may be private or deleted, or Instagram didn't answer. Try again
+  later`.
+
+**Lidarr mode** reads the same data on the phone
+([`MediaSources.kt`](../app/src/main/java/online/vikou/ripstream/lidarr/MediaSources.kt))
+and adds the album with that song to Lidarr, like any shared song.
+
+### Results (2026-12-11)
+
+[`tests/links-media.tsv`](../tests/links-media.tsv): for each platform a post
+with a song, an original-sound or no-data post, and a short link. Each line
+says what must happen (`song:<artist - title>`, `original`, `nosong`):
+
+```sh
+/opt/ripstream/venv/bin/python tests/linktest.py server/app.py deezer < tests/links-media.tsv
+```
+
+**30 of 30** pass on the server: TikTok 7 (2 songs, 3 originals in Spanish,
+Chinese and English, a `vt.tiktok.com` link, share text around the link),
+YouTube Shorts 4, Instagram 5 (2 songs, an original, a `/share/` link with a
+song and one with original audio), Facebook 5 (song, original audio, a reel
+with no music at all, `/share/r/` links with a song and with original audio),
+Snapchat 3, X 2, Reddit 3, Twitch 1. Real downloads, on a test library: TikTok →
+*Sabrina Carpenter - Espresso* (FLAC), YouTube Short → *Rema - Calm Down* (MP3,
+*MP3 only*), Facebook Reel → *Sabrina Carpenter - Espresso*, from the app and
+the CLI.
+
+The app (Lidarr mode, Android emulator): TikTok, YouTube Short, Instagram and
+Facebook songs added to Lidarr; TikTok / Instagram originals and a Twitch clip
+end with *No song*. The offline readers are tested on saved platform data on
+both sides ([`tests/media-fixtures`](../tests/media-fixtures),
+`tests/test_media_sources.py`, `MediaSourcesTest.kt`).
+
 ## Limits
 
 | Link | Why | What to do |
@@ -184,6 +249,8 @@ Qobuz and Tidal downloads need a paid account, see [SOURCES.md](SOURCES.md).
 | Amazon Music playlist | Amazon shows playlist contents only to signed-in Amazon users | Share the songs/albums, or the same playlist from Spotify/Deezer |
 | SoundCloud label tracks | DRM-protected or 30 s "Go+" previews | They're matched by title on your source; pick Deezer/Qobuz/Tidal/YouTube |
 | Bandcamp / Last.fm / Shazam playlists, Shazam albums | Those services have no such pages | – |
+| Video with an *original sound*, or from Snapchat / X / Reddit / Twitch | The platform names no song (originals are the creator's own audio) | Find the song name and type `Artist - Title` |
+| Instagram / Facebook video says "Couldn't read the song" | Private post, deleted post, or the site refused the request | Try again later; open the post and type the song shown under the video |
 
 ## How each link type is handled
 

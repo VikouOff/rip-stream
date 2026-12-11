@@ -89,7 +89,14 @@ session, the app logs in again by itself.
 
 - **Share from any app**: Spotify, YouTube, YouTube Music, Apple Music, Deezer,
   Tidal, SoundCloud, Bandcamp, Shazam, Qobuz, Amazon Music, a browser… →
-  **Share** → **Rip Stream**. With *Rip automatically* on, it's queued at once
+  **Share** → **Rip Stream**.
+- **Share a video**: in TikTok, Instagram, YouTube (Shorts), Facebook, X,
+  Snapchat or Reddit tap **Share** → **Rip Stream** (in TikTok and Instagram it
+  may be under *More* / *Share to…*; *Copy link* + paste works too). The song
+  the post uses is downloaded; the queue shows it with *From TikTok* (or
+  Instagram…). A post with an original sound, or from a site that names no
+  song, shows *No song* and the reason when you tap it
+  ([LINKS.md](LINKS.md#videos-share-a-video-get-its-song)). With *Rip automatically* on, it's queued at once
   ("Added to Rip Stream"); otherwise the app opens with the link filled in.
 - **Home**: paste a link (or tap the clipboard suggestion) or type
   `Artist - Title`, pick the **source** chip (Deezer, Qobuz, Tidal, YouTube,
@@ -148,6 +155,7 @@ app/src/main/
     Prefs.kt               settings + Keystore-encrypted secrets
     lidarr/Net.kt          small HTTP helper (redirects, page meta tags)
     lidarr/LinkResolver.kt reads a shared link on the phone: artist/album/song/playlist
+    lidarr/MediaSources.kt video links: the song TikTok / Instagram / Shorts / Facebook attach to a post
     lidarr/Lidarr.kt       Lidarr API v1 client: find, add + monitor + search, progress
     lidarr/LidarrJobs.kt   Lidarr-mode job list and the 15-minute "it's done" check
     lidarr/Subsonic.kt     Navidrome/Subsonic client: rebuilds shared playlists in Lidarr mode
